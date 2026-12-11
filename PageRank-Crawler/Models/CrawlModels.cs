@@ -1,0 +1,343 @@
+namespace PageRank_Crawler.Models;
+
+public sealed class RedirectHop
+{
+    public string From { get; set; } = "";
+
+    public string To { get; set; } = "";
+
+    public int StatusCode { get; set; }
+}
+
+public sealed class SnapshotLink
+{
+    public string From { get; set; } = "";
+
+    public string To { get; set; } = "";
+
+    public bool External { get; set; }
+
+    public bool Nofollow { get; set; }
+
+    public string Region { get; set; } = "";
+
+    public string AnchorText { get; set; } = "";
+
+    public bool InRawHtml { get; set; }
+
+    public int Count { get; set; } = 1;
+
+    public double Weight { get; set; } = 1;
+}
+
+public sealed class PageSnapshot
+{
+    public string Url { get; set; } = "";
+
+    public string FinalUrl { get; set; } = "";
+
+    public int StatusCode { get; set; }
+
+    public int Depth { get; set; }
+
+    public bool InSitemap { get; set; }
+
+    public bool RobotsAllowed { get; set; } = true;
+
+    public string Title { get; set; } = "";
+
+    public string RawTitle { get; set; } = "";
+
+    public bool TitleDiffers { get; set; }
+
+    public string MetaDescription { get; set; } = "";
+
+    public string H1 { get; set; } = "";
+
+    public List<string> Headings { get; set; } = [];
+
+    public string Canonical { get; set; } = "";
+
+    public string RawCanonical { get; set; } = "";
+
+    public bool CanonicalDiffers { get; set; }
+
+    public string MetaRobots { get; set; } = "";
+
+    public string RawMetaRobots { get; set; } = "";
+
+    public bool MetaRobotsDiffers { get; set; }
+
+    public string XRobotsTag { get; set; } = "";
+
+    public int WordCount { get; set; }
+
+    public int RawWordCount { get; set; }
+
+    public int RenderedOnlyLinks { get; set; }
+
+    public string RenderedOnlyLinkSample { get; set; } = "";
+
+    public List<string> JsonLdTypes { get; set; } = [];
+
+    public string VisibleText { get; set; } = "";
+
+    public List<string> ImgAlts { get; set; } = [];
+
+    public List<RedirectHop> Redirects { get; set; } = [];
+
+    public List<SnapshotLink> Links { get; set; } = [];
+
+    public double LayoutDuration { get; set; }
+
+    public double ScriptDuration { get; set; }
+
+    public double TaskDuration { get; set; }
+
+    public long JsHeapUsedSize { get; set; }
+
+    public long JsHeapTotalSize { get; set; }
+
+    public long Nodes { get; set; }
+
+    public long JsEventListeners { get; set; }
+
+    public string Error { get; set; } = "";
+}
+
+public sealed class PatternStat
+{
+    public string Pattern { get; set; } = "";
+
+    public int Discovered { get; set; }
+
+    public int Crawled { get; set; }
+}
+
+public sealed class CrawlResult
+{
+    public string StartUrl { get; set; } = "";
+
+    public string Host { get; set; } = "";
+
+    public DateTimeOffset CrawledAt { get; set; }
+
+    public string RunDirectory { get; set; } = "";
+
+    public List<PageSnapshot> Pages { get; set; } = [];
+
+    public List<PatternStat> Patterns { get; set; } = [];
+}
+
+public sealed class KeywordHit
+{
+    public string Url { get; set; } = "";
+
+    public string Keyword { get; set; } = "";
+
+    public int TitleHits { get; set; }
+
+    public int H1Hits { get; set; }
+
+    public int HeadingHits { get; set; }
+
+    public int UrlHits { get; set; }
+
+    public int MetaHits { get; set; }
+
+    public int ImgAltHits { get; set; }
+
+    public int BodyCount { get; set; }
+
+    public int AnchorHits { get; set; }
+
+    public int Score { get; set; }
+
+    public void RecalculateScore()
+    {
+        Score = TitleHits * 10
+            + H1Hits * 8
+            + UrlHits * 6
+            + MetaHits * 5
+            + HeadingHits * 4
+            + ImgAltHits * 3
+            + Math.Min(AnchorHits, 10) * 3
+            + Math.Min(BodyCount, 20);
+    }
+}
+
+public sealed class Issue
+{
+    public string Code { get; set; } = "";
+
+    public string Url { get; set; } = "";
+
+    public string Detail { get; set; } = "";
+
+    public double Priority { get; set; }
+}
+
+public sealed class NearDuplicate
+{
+    public string Url { get; set; } = "";
+
+    public string OtherUrl { get; set; } = "";
+
+    public int Distance { get; set; }
+
+    public string Title { get; set; } = "";
+}
+
+public sealed class LinkSuggestion
+{
+    public string FromUrl { get; set; } = "";
+
+    public string ToUrl { get; set; } = "";
+
+    public string Keyword { get; set; } = "";
+
+    public string Reason { get; set; } = "";
+}
+
+public sealed class GscQueryRow
+{
+    public string Query { get; set; } = "";
+
+    public string Page { get; set; } = "";
+
+    public double Clicks { get; set; }
+
+    public double Impressions { get; set; }
+
+    public double Ctr { get; set; }
+
+    public double Position { get; set; }
+}
+
+public sealed class SnapshotPage
+{
+    public string Url { get; set; } = "";
+
+    public string FinalUrl { get; set; } = "";
+
+    public int StatusCode { get; set; }
+
+    public int Depth { get; set; }
+
+    public int ClickDepth { get; set; } = -1;
+
+    public bool InSitemap { get; set; }
+
+    public bool RobotsAllowed { get; set; } = true;
+
+    public bool Indexable { get; set; }
+
+    public string IndexableReason { get; set; } = "";
+
+    public string IndexableTarget { get; set; } = "";
+
+    public double PageRank { get; set; }
+
+    public double IndexablePageRank { get; set; }
+
+    public int InboundLinks { get; set; }
+
+    public int OutboundLinks { get; set; }
+
+    public string Title { get; set; } = "";
+
+    public string RawTitle { get; set; } = "";
+
+    public bool TitleDiffers { get; set; }
+
+    public string MetaDescription { get; set; } = "";
+
+    public string H1 { get; set; } = "";
+
+    public string Canonical { get; set; } = "";
+
+    public string RawCanonical { get; set; } = "";
+
+    public bool CanonicalDiffers { get; set; }
+
+    public string MetaRobots { get; set; } = "";
+
+    public string RawMetaRobots { get; set; } = "";
+
+    public bool MetaRobotsDiffers { get; set; }
+
+    public string XRobotsTag { get; set; } = "";
+
+    public int WordCount { get; set; }
+
+    public int RawWordCount { get; set; }
+
+    public int RenderedOnlyLinks { get; set; }
+
+    public string RenderedOnlyLinkSample { get; set; } = "";
+
+    public string JsonLdTypes { get; set; } = "";
+
+    public List<RedirectHop> Redirects { get; set; } = [];
+
+    public double LayoutDuration { get; set; }
+
+    public double ScriptDuration { get; set; }
+
+    public double TaskDuration { get; set; }
+
+    public long JsHeapUsedSize { get; set; }
+
+    public long JsHeapTotalSize { get; set; }
+
+    public long Nodes { get; set; }
+
+    public long JsEventListeners { get; set; }
+
+    public string Error { get; set; } = "";
+
+    public double Clicks { get; set; }
+
+    public double Impressions { get; set; }
+
+    public double Ctr { get; set; }
+
+    public double AvgPosition { get; set; }
+
+    public string CoverageState { get; set; } = "";
+
+    public string IndexVerdict { get; set; } = "";
+
+    public string GoogleCanonical { get; set; } = "";
+
+    public string LastCrawlTime { get; set; } = "";
+
+    public string SimHash { get; set; } = "";
+}
+
+public sealed class RunSnapshot
+{
+    public string Host { get; set; } = "";
+
+    public string StartUrl { get; set; } = "";
+
+    public DateTimeOffset CrawledAt { get; set; }
+
+    public bool GscImported { get; set; }
+
+    public List<SnapshotPage> Pages { get; set; } = [];
+
+    public List<SnapshotLink> Links { get; set; } = [];
+
+    public List<Issue> Issues { get; set; } = [];
+
+    public List<KeywordHit> KeywordHits { get; set; } = [];
+
+    public List<PatternStat> Patterns { get; set; } = [];
+
+    public List<NearDuplicate> Duplicates { get; set; } = [];
+
+    public List<LinkSuggestion> Suggestions { get; set; } = [];
+
+    public List<GscQueryRow> Queries { get; set; } = [];
+}

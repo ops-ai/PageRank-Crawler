@@ -348,3 +348,10 @@ MigrationBackup/
 
 # Ionide (cross platform F# VS Code tools) working folder
 .ionide/
+
+# Local crawl outputs
+*.xlsx
+logs/
+runs/
+appsettings.local.json
+
