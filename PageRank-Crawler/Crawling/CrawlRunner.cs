@@ -1,0 +1,209 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
+using PageRank_Crawler.Configuration;
+using PageRank_Crawler.Models;
+using PuppeteerSharp;
+
+namespace PageRank_Crawler.Crawling;
+
+public sealed class CrawlRunner
+{
+    private readonly CrawlConfig _config;
+    private readonly ILogger _logger;
+
+    public CrawlRunner(CrawlConfig config, ILogger logger)
+    {
+        _config = config;
+        _logger = logger;
+    }
+
+    public async Task<CrawlResult> RunAsync(Uri start, string runDirectory, CancellationToken cancellationToken)
+    {
+        var normalizer = new UrlNormalizer(start, _config.IgnoredQueryParameters, _config.HostAliases);
+        var startUrl = normalizer.Normalize(start.AbsoluteUri) ?? start.AbsoluteUri;
+        var include = Compile(_config.IncludePatterns);
+        var exclude = Compile(_config.ExcludePatterns);
+        var crawledAt = DateTimeOffset.Now;
+        var screenshots = _config.TakeScreenshots ? Path.Combine(runDirectory, "screens") : null;
+
+        using var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, _config.NavigationTimeoutMs)) };
+
+        var robots = await RobotsPolicy.LoadAsync(http, start, _config.UserAgent, _logger, cancellationToken).ConfigureAwait(false);
+        var sitemap = await SitemapReader.ReadAsync(http, robots.Sitemaps, normalizer, _config.MaxSitemapUrls, _config.UserAgent, _logger, cancellationToken).ConfigureAwait(false);
+        var sitemapSet = sitemap.ToHashSet(StringComparer.Ordinal);
+
+        var frontier = new Frontier(_config.MaxPages, _config.MaxDepth, _config.MaxPerPattern);
+        Enqueue(frontier, normalizer, include, exclude, startUrl, 0);
+        foreach (var url in sitemapSet)
+            Enqueue(frontier, normalizer, include, exclude, url, 0);
+
+        var saved = new ConcurrentDictionary<string, PageSnapshot>(StringComparer.Ordinal);
+        var browser = await Puppeteer.LaunchAsync(new LaunchOptions
+        {
+            Headless = true,
+            ExecutablePath = ChromeLocator.Find(),
+            Browser = SupportedBrowser.Chrome,
+            Args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"],
+            DefaultViewport = new ViewPortOptions
+            {
+                Width = _config.ViewportWidth,
+                Height = _config.ViewportHeight,
+                IsMobile = true,
+                HasTouch = true
+            }
+        }).ConfigureAwait(false);
+
+        try
+        {
+            var fetcher = new PageFetcher(http, browser, _config, normalizer, _logger, screenshots);
+            var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
+                .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, cancellationToken), cancellationToken))
+                .ToArray();
+            await Task.WhenAll(workers).ConfigureAwait(false);
+        }
+        finally
+        {
+            await browser.CloseAsync().ConfigureAwait(false);
+        }
+
+        foreach (var url in sitemapSet)
+        {
+            if (saved.TryGetValue(url, out var existing))
+            {
+                existing.InSitemap = true;
+                continue;
+            }
+
+            var allowed = Uri.TryCreate(url, UriKind.Absolute, out var uri) && robots.IsAllowed(uri);
+            saved.TryAdd(url, new PageSnapshot
+            {
+                Url = url,
+                FinalUrl = url,
+                InSitemap = true,
+                RobotsAllowed = allowed,
+                Depth = 0
+            });
+        }
+
+        if (saved.TryGetValue(startUrl, out var home))
+            home.InSitemap = sitemapSet.Contains(startUrl);
+
+        _logger.LogInformation("Crawl finished with {Pages} pages", saved.Count);
+        return new CrawlResult
+        {
+            StartUrl = startUrl,
+            Host = start.Host,
+            CrawledAt = crawledAt,
+            RunDirectory = runDirectory,
+            Pages = saved.Values.OrderBy(page => page.Url, StringComparer.Ordinal).ToList(),
+            Patterns = frontier.Patterns().ToList()
+        };
+    }
+
+    private async Task WorkAsync(
+        int workerId,
+        Frontier frontier,
+        PageFetcher fetcher,
+        IRobotsPolicy robots,
+        HashSet<string> sitemap,
+        UrlNormalizer normalizer,
+        List<Regex> include,
+        List<Regex> exclude,
+        ConcurrentDictionary<string, PageSnapshot> saved,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Worker {Worker} starting", workerId);
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (!frontier.TryDequeue(out var item))
+            {
+                if (frontier.IsFinished)
+                    break;
+
+                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            try
+            {
+                if (saved.ContainsKey(item.Url))
+                    continue;
+
+                if (!Uri.TryCreate(item.Url, UriKind.Absolute, out var uri) || !robots.IsAllowed(uri))
+                {
+                    saved.TryAdd(item.Url, new PageSnapshot
+                    {
+                        Url = item.Url,
+                        FinalUrl = item.Url,
+                        Depth = item.Depth,
+                        RobotsAllowed = false,
+                        InSitemap = sitemap.Contains(item.Url)
+                    });
+                    continue;
+                }
+
+                _logger.LogInformation("Fetching {Url}", item.Url);
+                var snapshots = await fetcher.FetchAsync(item.Url, item.Depth, cancellationToken).ConfigureAwait(false);
+                PageSnapshot? content = null;
+                foreach (var snapshot in snapshots)
+                {
+                    snapshot.InSitemap = sitemap.Contains(snapshot.Url);
+                    if (saved.TryAdd(snapshot.Url, snapshot))
+                        content = snapshot;
+                    frontier.MarkSeen(snapshot.Url);
+                }
+
+                content ??= snapshots.LastOrDefault();
+                if (content == null || content.StatusCode is < 200 or >= 300)
+                    continue;
+
+                foreach (var link in content.Links.Where(link => !link.External))
+                    Enqueue(frontier, normalizer, include, exclude, link.To, item.Depth + 1);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed while fetching {Url}", item.Url);
+                saved.TryAdd(item.Url, new PageSnapshot
+                {
+                    Url = item.Url,
+                    FinalUrl = item.Url,
+                    Depth = item.Depth,
+                    Error = ex.Message,
+                    InSitemap = sitemap.Contains(item.Url)
+                });
+            }
+            finally
+            {
+                frontier.Complete();
+            }
+        }
+
+        _logger.LogInformation("Worker {Worker} finished", workerId);
+    }
+
+    private static void Enqueue(Frontier frontier, UrlNormalizer normalizer, List<Regex> include, List<Regex> exclude, string url, int depth)
+    {
+        if (include.Count > 0 && !include.Any(pattern => pattern.IsMatch(url)))
+            return;
+        if (exclude.Any(pattern => pattern.IsMatch(url)))
+            return;
+
+        frontier.TryEnqueue(url, depth, normalizer.Template(url));
+    }
+
+    private static List<Regex> Compile(IEnumerable<string> patterns)
+    {
+        return patterns
+            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
+            .Select(pattern => new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled))
+            .ToList();
+    }
+}

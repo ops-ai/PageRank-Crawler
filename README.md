@@ -1,13 +1,14 @@
 # PageRank-Crawler
 
-Web scraper using Chrome via Puppeteer to crawl a website and create a multi-graph containing nodes for each page and keyword of relevance, and links between pages and page-keywords.
-The goal of the project is to create a tool to evaluate the structure of a website and evaluate how appropriate the structure is to the intent of the site.
+Crawls a site the way Googlebot Smartphone fetches and renders it, then reports how Google is likely to interpret that crawl: which URLs are indexable, where PageRank actually flows, which keywords have a clear target page, and how that compares with Search Console.
+
+The latest crawl is stored in Neo4j. Each run also writes an Excel report and a snapshot under `runs/` so later crawls can be compared.
 
 ## Prerequisites (Mac)
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 - [.NET 11 SDK](https://dotnet.microsoft.com/download)
-- [Google Chrome](https://www.google.com/chrome/) installed in `/Applications`
+- [Google Chrome](https://www.google.com/chrome/) installed in `/Applications`, or set `CHROME_PATH`
 - Optional, for Excel column auto-fit: `brew install mono-libgdiplus`
 
 ## Start Neo4j (Docker)
@@ -40,85 +41,126 @@ docker compose down          # keep data
 docker compose down -v       # wipe volumes
 ```
 
-## Run the crawler
+The report is still written if Neo4j is down. The graph is not.
 
-1. Add keywords (one per line) to `PageRank-Crawler/keywords.txt`
-2. Build and run with a seed URL:
+## Run a crawl
+
+1. Add keywords, one per line, to `PageRank-Crawler/keywords.txt`.
+2. Start a crawl:
 
 ```bash
 dotnet run --project PageRank-Crawler -- https://example.com
 ```
 
-The crawler connects over Bolt, scrapes with your local Chrome, writes the graph to Neo4j, computes PageRank via GDS, and writes an Excel report (`{hostname}.xlsx`).
+The crawler reads `robots.txt` as Googlebot, seeds URLs from any sitemaps listed there, fetches each URL's raw HTML and a rendered mobile DOM, and stops at the page, depth, and per-pattern limits in `PageRank-Crawler/appsettings.json`.
+
+Outputs:
+
+- `{host}.xlsx` in the working directory. The first sheet is **Issues**, ordered by PageRank and impressions.
+- `runs/{host}/{timestamp}/snapshot.json` and a copy of the workbook. Screenshots of rendered pages go in `screens/` when `TakeScreenshots` is true.
+
+Override settings with `appsettings.local.json` (gitignored) or environment variables such as `PAGERANK_Crawl__MaxPages` and `PAGERANK_Neo4j__Password`.
+
+### What the crawl records
+
+For every internal URL: status, redirect chain, canonical, robots and `noindex`, title, description, H1, word count, structured-data types, and whether the title, canonical, robots tag, or links differ between the raw HTML and the rendered DOM.
+
+Links store anchor text, `nofollow` (including `sponsored` and `ugc`), the region they were found in (`main`, `nav`, `header`, `footer`, or `other`), and a region weight. External URLs are `:External` nodes, so they stay out of PageRank. `mailto:` and `tel:` links are ignored.
+
+The default user agent is Googlebot Smartphone. A CDN that checks Googlebot's IP can block that agent. If a crawl comes back empty or forbidden, set `Crawl:UserAgent` to a normal mobile Chrome string, or allowlist the machine's IP.
+
+### Other commands
+
+```bash
+dotnet run --project PageRank-Crawler -- gsc
+dotnet run --project PageRank-Crawler -- diff
+dotnet run --project PageRank-Crawler -- whatif edits.csv
+```
+
+`diff` compares the two newest snapshots for a host (`diff example.com`) or two `snapshot.json` paths. `whatif` reads a CSV and recomputes indexable PageRank without crawling again:
+
+```csv
+action,from,to
+add,https://example.com/about,https://example.com/locations/dallas
+remove,https://example.com/locations/dallas,https://example.com/locations/dallas?page=2
+```
+
+## Search Console
+
+Share the property with a service account, then set:
+
+```json
+"Gsc": {
+  "SiteUrl": "https://www.example.com/",
+  "CredentialsPath": "/absolute/path/service-account.json",
+  "InspectionLimit": 50,
+  "LookbackDays": 28
+}
+```
+
+`SiteUrl` is the property string from Search Console (`https://www.example.com/` or `sc-domain:example.com`). `gsc` pulls Search Analytics for the last 28 days (ending two days ago) and inspects the top pages by indexable PageRank, up to `InspectionLimit`. Inspection has a daily quota; the import stops if Google returns 429.
+
+The workbook then adds **GSC Pages**, **GSC Queries**, and **Opportunities**: high PageRank with few impressions, queries sitting in positions 8-20, pages we consider indexable that Google has not indexed, canonicals Google disagrees with, queries missing from `keywords.txt`, and URLs Google already ranks that this crawl never reached.
+
+## How to read the report
+
+**Issues** is the list to work from. Rules added across the crawl:
+
+- Blocked by robots.txt but linked, `noindex` pages that are linked, 4xx/5xx pages that are linked, redirect chains and loops, canonicals that point elsewhere.
+- Titles, descriptions, or links that only appear after JavaScript runs. Missing or duplicate titles, H1s, and descriptions.
+- Orphan sitemap URLs, URL patterns that explode (the filter-combination crawl trap), and near-duplicate body text.
+- Keyword cannibalization, keywords with no title/H1/URL target, and title keywords whose best page is below the median indexable PageRank.
+- Missing structured data. Add expectations in config, matched as regular expressions:
+
+```json
+"StructuredDataExpectations": [
+  { "UrlPattern": "/locations/", "RequiredTypes": ["LocalBusiness"] }
+]
+```
+
+**Link Suggestions** lists indexable pages that mention a keyword in the body and do not link to the strongest page for that keyword.
+
+**Page Stats** includes both scores. `PageRank` is the unweighted graph of every internal page. `IndexablePageRank` keeps only indexable pages, follows redirects and canonicals to their target, drops `nofollow` edges, and weights the rest by where the link sits on the page.
 
 ## Neo4j
 
-Uses Neo4j **4.4** (ARM-friendly on Apple Silicon) with Bolt via Neo4jClient. APOC and GDS are installed automatically by Docker.
+Uses Neo4j **4.4** (ARM-friendly on Apple Silicon) with Bolt via Neo4jClient. APOC and GDS are installed by Docker. A crawl replaces the graph. `TARGETS` replaced the old `KEYUSED` relationship.
 
-### Example / useful queries
+### Example queries
 
-Export all data into a csv
+Pages and the keywords they target:
 
-    CALL apoc.export.csv.all("first.csv", {})
+```cypher
+MATCH (p:Page)-[t:TARGETS]->(k:Keyword)
+RETURN p.Url, k.Keyword, t.Score, t.TitleHits, t.H1Hits, t.BodyCount
+ORDER BY t.Score DESC
+LIMIT 50
+```
 
-Get stats on what's in the database
+Indexable PageRank:
 
-    CALL apoc.meta.stats()
-    YIELD nodeCount, relCount, labels, relTypesCount
-    RETURN nodeCount, relCount, labels, relTypesCount;
+```cypher
+MATCH (p:Page)
+WHERE p.Indexable = true
+RETURN p.Url, p.PageRank, p.IndexablePageRank, p.ClickDepth
+ORDER BY p.IndexablePageRank DESC
+```
 
-Get a few Page -> Keyword relationships to see what they look like
+Queries Google is showing, from a `gsc` import:
 
-    MATCH (n)-[:KEYUSED]->(s) RETURN n,s limit 50
-    
-![page to keyword relationships in neo4j](/Pages-to-keywords.png "Page to Keyword Relationships")
+```cypher
+MATCH (q:Query)-[r:RANKS]->(p:Page)
+RETURN q.Text, p.Url, r.Impressions, r.Position
+ORDER BY r.Impressions DESC
+LIMIT 50
+```
 
-Get a list of keywords, their total score, and the number of pages they appear on, ordered by total score descending
+GDS still writes `PageRank` on `Page` nodes, `IndexablePageRank` from the indexable weighted projection, and `Community` from Louvain when that procedure is available. The Excel scores are what the report uses; if GDS succeeds they are read back onto the snapshot before the workbook is written.
 
-    MATCH (p:Page)-[keyw:KEYUSED]->(k:Keyword) RETURN k.Keyword, SUM(keyw.Score), COUNT(p) order by SUM(keyw.Score) desc
+## Tests
 
-Get a list of pages and count of inbound links
+```bash
+dotnet test PageRank-Crawler.Tests
+```
 
-    MATCH ()-[l:LINKS]->(p:Page) RETURN p.Url, COUNT(l) 
-
-Get a list of pages and count of outbound links
-
-    MATCH (p:Page)-[l:LINKS]->() RETURN p.Url, COUNT(l) 
-
-Get a list of keywords, total score and number of pages they're found on
-
-    MATCH (p:Page)-[keyw:KEYUSED]->(k:Keyword) RETURN k.Keyword,SUM(keyw.Score), COUNT(p)
-
-Get a list of keywords found in alt attributes of images, total score and number of pages they're found on
-
-    MATCH (p:Page)-[keyw:KEYUSED{Type:'img'}]->(k:Keyword) RETURN k.Keyword,SUM(keyw.Score), COUNT(p) 
-
-Get a list of keywords found in anchor tags, total score and number of pages they're found on
-
-    MATCH (p:Page)-[keyw:KEYUSED{Type:'a'}]->(k:Keyword) RETURN k.Keyword,SUM(keyw.Score), COUNT(p) 
-
-### Calculate page rank
-
-Create a named graph called pagerank out of our Page nodes and LINKS relationships
-
-    CALL gds.graph.project(
-      'pagerank',
-      'Page',
-      'LINKS'
-    )
-
-Stream PageRank scores
-
-    CALL gds.pageRank.stream('pagerank')
-    YIELD nodeId, score
-    RETURN gds.util.asNode(nodeId).Url AS name, score
-    ORDER BY score DESC, name ASC
-
-Or read scores written onto Page nodes (what the crawler does):
-
-    MATCH (p:Page)
-    RETURN p.Url, p.PageRank
-    ORDER BY p.PageRank DESC
-
-## Use cases so far
-The crawler has led me to understand how I was accidentally creating 20*40! (20 times 40 factorial) number of pages via links while I was just trying to filter some stuff on a few pages.. thus search engines were scraping the same thing to exhaustion instead of scraping the valuable content on the site
+The end-to-end test crawls a local fixture site that includes a redirect chain, a canonical, a `noindex` page, a robots.txt block, a sitemap orphan, and a link that exists only after JavaScript runs.

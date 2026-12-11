@@ -351,4 +351,7 @@ MigrationBackup/
 
 # Local crawl outputs
 *.xlsx
+logs/
+runs/
+appsettings.local.json
 
