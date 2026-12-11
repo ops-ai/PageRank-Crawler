@@ -20,7 +20,7 @@ namespace PageRankCrawler
 
         public static void Main(string[] args)
         {
-            var graphClient = new GraphClient(new Uri("http://localhost:7474/db/data/"), "neo4j", "P@ssw0rd1");
+            var graphClient = new BoltGraphClient(new Uri("bolt://localhost:7687"), "neo4j", "P@ssw0rd1");
             graphClient.ConnectAsync().ConfigureAwait(false).GetAwaiter().GetResult();
 
             BaseUri = new Uri(args[0]);
@@ -30,7 +30,7 @@ namespace PageRankCrawler
                 .AddSingleton<IGraphClient>(graphClient)
                 .BuildServiceProvider();
 
-            MainAsync(serviceProvider, args[0]).ConfigureAwait(false).GetAwaiter().GetResult();
+            MainAsync(serviceProvider, BaseUri.ToString()).ConfigureAwait(false).GetAwaiter().GetResult();
         }
 
         private static async Task MainAsync(ServiceProvider serviceProvider, string baseUrl)
@@ -53,20 +53,21 @@ namespace PageRankCrawler
                 trie.Add(keyword);
             trie.Build();
 
-            await graphClient.Cypher.Create("INDEX ON :Keyword(Keyword)").ExecuteWithoutResultsAsync().ConfigureAwait(false);
-            await graphClient.Cypher.Create("INDEX ON :Page(Url)").ExecuteWithoutResultsAsync().ConfigureAwait(false);
+            await graphClient.Cypher.Create("INDEX keyword_keyword IF NOT EXISTS FOR (k:Keyword) ON (k.Keyword)").ExecuteWithoutResultsAsync().ConfigureAwait(false);
+            await graphClient.Cypher.Create("INDEX page_url IF NOT EXISTS FOR (p:Page) ON (p.Url)").ExecuteWithoutResultsAsync().ConfigureAwait(false);
 
             logger.LogInformation("Starting scrape!");
 
             var newPage = new PageInfo { Url = BaseUri.ToString() };
             await graphClient.Cypher
-                .Create("(newPage:Page {newPage})")
+                .Create("(newPage:Page $newPage)")
                 .WithParam("newPage", newPage)
                 .MaxExecutionTime(30000)
                 .ExecuteWithoutResultsAsync().ConfigureAwait(false);
 
             var tasks = new List<Task>();
-            for (var i = 0; i < Environment.ProcessorCount; i++)
+            var workerCount = Math.Min(4, Environment.ProcessorCount);
+            for (var i = 0; i < workerCount; i++)
                 tasks.Add(ProcessLinksAsync(serviceProvider, i));
 
             Task.WaitAll(tasks.ToArray());
@@ -80,16 +81,28 @@ namespace PageRankCrawler
 
 
             //calculate Page Rank
-            await graphClient.Cypher.Call(@"gds.graph.create('pagerank', 'Page', 'LINKS', { })").MaxExecutionTime(30000).ExecuteWithoutResultsAsync().ConfigureAwait(false);
-            logger.LogInformation("Created named graph for page rank");
+            var linkCount = (await graphClient.Cypher
+                .Match("()-[l:LINKS]->()")
+                .Return<long>("count(l)")
+                .ResultsAsync.ConfigureAwait(false)).Single();
 
-            await graphClient.Cypher.Call("gds.pageRank.write('pagerank', { maxIterations: 20, dampingFactor: 0.85, writeProperty: 'PageRank' })")
-                        .Yield("nodePropertiesWritten, ranIterations").MaxExecutionTime(30000).ExecuteWithoutResultsAsync().ConfigureAwait(false);
-            logger.LogInformation("Exported pagerank scores");
-            try { await graphClient.Cypher.Call(@"gds.graph.drop('pagerank')").ExecuteWithoutResultsAsync().ConfigureAwait(false); } catch { }
+            if (linkCount == 0)
+            {
+                logger.LogWarning("No LINKS relationships found; skipping PageRank");
+            }
+            else
+            {
+                await graphClient.Cypher.Call(@"gds.graph.project('pagerank', 'Page', 'LINKS')").MaxExecutionTime(30000).ExecuteWithoutResultsAsync().ConfigureAwait(false);
+                logger.LogInformation("Created named graph for page rank");
+
+                await graphClient.Cypher.Call("gds.pageRank.write('pagerank', { maxIterations: 20, dampingFactor: 0.85, writeProperty: 'PageRank' })")
+                            .Yield("nodePropertiesWritten, ranIterations").MaxExecutionTime(30000).ExecuteWithoutResultsAsync().ConfigureAwait(false);
+                logger.LogInformation("Exported pagerank scores");
+                try { await graphClient.Cypher.Call(@"gds.graph.drop('pagerank')").ExecuteWithoutResultsAsync().ConfigureAwait(false); } catch { }
+            }
 
 
-            //await graphClient.Cypher.Call(@"gds.graph.create('keywordrank', ['Keyword','Page'], 'KEYUSED', { relationshipProperties: 'PageRank' })").ExecuteWithoutResultsAsync();
+            //await graphClient.Cypher.Call(@"gds.graph.project('keywordrank', ['Keyword','Page'], 'KEYUSED', { relationshipProperties: 'PageRank' })").ExecuteWithoutResultsAsync();
             //logger.LogInformation("Created named graph for keyword rank");
 
             //await graphClient.Cypher.Call("gds.pageRank.write('keywordrank', { maxIterations: 20, dampingFactor: 0.85, writeProperty: 'KeywordRank' })")
@@ -115,8 +128,9 @@ namespace PageRankCrawler
                 var options = new LaunchOptions()
                 {
                     Headless = true,
-                    ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                    Product = Product.Chrome,
+                    ExecutablePath = GetChromeExecutablePath(),
+                    Browser = SupportedBrowser.Chrome,
+                    Args = new[] { "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check" },
                     DefaultViewport = new ViewPortOptions { HasTouch = true, IsMobile = true, Width = 375, Height = 812, IsLandscape = false },
                 };
                 var browser = await Puppeteer.LaunchAsync(options, loggerFactory).ConfigureAwait(false);
@@ -166,7 +180,7 @@ namespace PageRankCrawler
                                 await graphClient.Cypher
                                     .Match("(page:Page)")
                                     .Where((PageInfo page) => page.Url == nextUrl)
-                                    .Set("page.StatusCode = {status}")
+                                    .Set("page.StatusCode = $status")
                                     .WithParam("status", (int)pageNav.Status)
                                     .MaxExecutionTime(30000)
                                     .ExecuteWithoutResultsAsync().ConfigureAwait(false);
@@ -179,7 +193,7 @@ namespace PageRankCrawler
                                 .Match("(page:Page)")
                                 .Where((PageInfo page) => page.Url == nextUrl)
                                 
-                                .Set("page.StatusCode = {status}, page.LayoutDuration = {LayoutDuration}, page.ScriptDuration = {ScriptDuration}, page.TaskDuration = {TaskDuration}, page.JSHeapUsedSize = {JSHeapUsedSize}, page.JSHeapTotalSize = {JSHeapTotalSize}, page.Nodes = {Nodes}, page.JSEventListeners = {JSEventListeners}")
+                                .Set("page.StatusCode = $status, page.LayoutDuration = $LayoutDuration, page.ScriptDuration = $ScriptDuration, page.TaskDuration = $TaskDuration, page.JSHeapUsedSize = $JSHeapUsedSize, page.JSHeapTotalSize = $JSHeapTotalSize, page.Nodes = $Nodes, page.JSEventListeners = $JSEventListeners")
                                 .WithParams(new Dictionary<string, object> {
                                     { "status", (int)pageNav.Status },
                                     { "LayoutDuration", metrics["LayoutDuration"] },
@@ -211,9 +225,9 @@ namespace PageRankCrawler
                                 //TODO: Create relationships (and optionally target nodes) from {nextUrl} node to to all nodes in {urls}
                                 var targetPage = new PageInfo { Url = cleanUrl };
                                 await graphClient.Cypher
-                                    .Merge("(targetPage:Page { Url: {url} })")
+                                    .Merge("(targetPage:Page { Url: $url })")
                                     .OnCreate()
-                                    .Set("targetPage = {targetPage}")
+                                    .Set("targetPage = $targetPage")
                                     .WithParams(new
                                     {
                                         url = targetPage.Url,
@@ -228,7 +242,7 @@ namespace PageRankCrawler
                                     .Where((PageInfo existingPage) => existingPage.Url == nextUrl)
                                     .Match("(targetPage:Page)")
                                     .Where((PageInfo targetPage) => targetPage.Url == cleanUrl)
-                                    .Create("(existingPage)-[:LINKS {linkInfo}]->(targetPage)")
+                                    .Create("(existingPage)-[:LINKS $linkInfo]->(targetPage)")
                                     .WithParams(new
                                     {
                                         linkInfo = new LinkInfo { }
@@ -264,7 +278,7 @@ namespace PageRankCrawler
                                                     .Match("(keyword:Keyword)")
                                                     .Where((KeywordInfo keyword) => keyword.Keyword == word)
 
-                                                    .Create("(existingPage)-[:KEYUSED {linkInfo}]->(keyword)")
+                                                    .Create("(existingPage)-[:KEYUSED $linkInfo]->(keyword)")
                                                     .WithParams(new
                                                     {
                                                         linkInfo = new KeywordLinkInfo { Type = tag, Score = score }
@@ -290,7 +304,7 @@ namespace PageRankCrawler
                                         .Match("(keyword:Keyword)")
                                         .Where((KeywordInfo keyword) => keyword.Keyword == word)
 
-                                        .Create("(existingPage)-[:KEYUSED {linkInfo}]->(keyword)")
+                                        .Create("(existingPage)-[:KEYUSED $linkInfo]->(keyword)")
                                         .WithParams(new
                                         {
                                             linkInfo = new KeywordLinkInfo { Type = "content", Score = 1 }
@@ -316,18 +330,54 @@ namespace PageRankCrawler
             }
         }
 
+        private static void TryAutoFit(ExcelWorksheet sheet)
+        {
+            try
+            {
+                sheet.Cells[sheet.Dimension.Address].AutoFitColumns();
+            }
+            catch (Exception)
+            {
+                // AutoFit needs libgdiplus on macOS (brew install mono-libgdiplus); skip if unavailable.
+            }
+        }
+
+        private static string GetChromeExecutablePath()
+        {
+            if (OperatingSystem.IsWindows())
+                return @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+            if (OperatingSystem.IsMacOS())
+            {
+                const string macChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+                if (File.Exists(macChrome))
+                    return macChrome;
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                foreach (var path in new[] { "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser" })
+                {
+                    if (File.Exists(path))
+                        return path;
+                }
+            }
+
+            throw new FileNotFoundException("Google Chrome was not found. Install Chrome or set ExecutablePath manually.");
+        }
+
         private static async Task<IEnumerable<string>> CreateKeywordNodesAsync(ILoggerFactory loggerFactory, IGraphClient graphClient)
         {
             var logger = loggerFactory.CreateLogger("Program");
             logger.LogInformation("Creating keyword nodes");
 
-            var keywords = await File.ReadAllLinesAsync("keywords.txt").ConfigureAwait(false);
+            var keywordsPath = Path.Combine(AppContext.BaseDirectory, "keywords.txt");
+            var keywords = await File.ReadAllLinesAsync(keywordsPath).ConfigureAwait(false);
             var uniqueKeywords = keywords.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.ToLower().Trim()).Distinct();
 
             await graphClient.Cypher
-                .Unwind(uniqueKeywords, "keywords")
-                .ForEach("(word IN keywords |")
-                .Create("(keyword:Keyword {Keyword: word}) )")
+                .Unwind(uniqueKeywords, "word")
+                .Create("(keyword:Keyword {Keyword: word})")
                 .MaxExecutionTime(30000)
                 .ExecuteWithoutResultsAsync().ConfigureAwait(false);
                 
@@ -341,6 +391,10 @@ namespace PageRankCrawler
                 var logger = loggerFactory.CreateLogger("Program");
                 logger.LogInformation("Generating analysis file");
 
+                // EPPlus 5+ uses the Polyform Noncommercial license. Commercial use needs a purchased key:
+                // ExcelPackage.License.SetCommercial("<license key>");
+                ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
+
                 using (var analysisFile = new FileStream($"{siteUrl}.xlsx", FileMode.Create))
                 using (var package = new ExcelPackage(analysisFile))
                 {
@@ -349,21 +403,24 @@ namespace PageRankCrawler
                         .Return(() => new { Url = Return.As<string>("p.Url"), Links = Return.As<int>("COUNT(l)"), PageRank = Return.As<float>("p.PageRank") })
                         .OrderByDescending("COUNT(l)")
                         .ResultsAsync.ConfigureAwait(false);
-                    inboundLinksSheet.Cells["A1"].LoadFromCollection(inboundLinksResults, true, TableStyles.Medium4).AutoFitColumns();
+                    inboundLinksSheet.Cells["A1"].LoadFromCollection(inboundLinksResults, true, TableStyles.Medium4);
+                    TryAutoFit(inboundLinksSheet);
 
 
                     var outboundLinksSheet = package.Workbook.Worksheets.Add("Outbound Links");
                     var outboundLinksResults = await graphClient.Cypher.Match("(p:Page)-[l:LINKS]->()")
                         .Return(() => new { Url = Return.As<string>("p.Url"), Links = Return.As<int>("COUNT(l)"), PageRank = Return.As<float>("p.PageRank") })
                         .OrderByDescending("COUNT(l)").ResultsAsync.ConfigureAwait(false);
-                    outboundLinksSheet.Cells["A1"].LoadFromCollection(outboundLinksResults, true, TableStyles.Medium4).AutoFitColumns();
+                    outboundLinksSheet.Cells["A1"].LoadFromCollection(outboundLinksResults, true, TableStyles.Medium4);
+                    TryAutoFit(outboundLinksSheet);
 
 
                     var keywordsUsedSheet = package.Workbook.Worksheets.Add("Keywords Used");
                     var keywordsUsedResults = await graphClient.Cypher.Match("(p:Page)-[keyw:KEYUSED]->(k:Keyword)")
                         .Return(() => new { Url = Return.As<string>("k.Keyword"), Score = Return.As<int>("SUM(keyw.Score)"), Pages = Return.As<int>("COUNT(p)")/*, KeywordRank = Return.As<float>("p.KeywordRank")*/ })
                         .OrderByDescending("SUM(keyw.Score)").ResultsAsync.ConfigureAwait(false);
-                    keywordsUsedSheet.Cells["A1"].LoadFromCollection(keywordsUsedResults, true, TableStyles.Medium4).AutoFitColumns();
+                    keywordsUsedSheet.Cells["A1"].LoadFromCollection(keywordsUsedResults, true, TableStyles.Medium4);
+                    TryAutoFit(keywordsUsedSheet);
 
 
                     var nodeTypeWorkbooks = new List<(string tag, string workbookName)> 
@@ -383,7 +440,8 @@ namespace PageRankCrawler
                             
                             .Return(() => new { Url = Return.As<string>("k.Keyword"), Score = Return.As<int>("SUM(keyw.Score)"), Pages = Return.As<int>("COUNT(p)")/*, KeywordRank = Return.As<float>("p.KeywordRank")*/ })
                             .OrderByDescending("SUM(keyw.Score)").ResultsAsync.ConfigureAwait(false);
-                        nodeTypeSheet.Cells["A1"].LoadFromCollection(nodeTypeResults, true, TableStyles.Medium4).AutoFitColumns();
+                        nodeTypeSheet.Cells["A1"].LoadFromCollection(nodeTypeResults, true, TableStyles.Medium4);
+                        TryAutoFit(nodeTypeSheet);
                     }
 
 
@@ -391,7 +449,8 @@ namespace PageRankCrawler
                     var pageStatsResults = await graphClient.Cypher.Match("(p:Page)")
                         .Return<PageInfo>("p")
                         .OrderByDescending("p.PageRank").ResultsAsync.ConfigureAwait(false);
-                    pageStatsSheet.Cells["A1"].LoadFromCollection(pageStatsResults, true, TableStyles.Medium4).AutoFitColumns();
+                    pageStatsSheet.Cells["A1"].LoadFromCollection(pageStatsResults, true, TableStyles.Medium4);
+                    TryAutoFit(pageStatsSheet);
 
                     package.Save();
                 }
