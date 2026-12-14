@@ -29,6 +29,9 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
         var start = end.AddDays(-Math.Max(1, config.LookbackDays));
         var import = new GscImport
         {
+            Source = $"Search Console API ({config.SiteUrl})",
+            StartDate = start.ToString("yyyy-MM-dd"),
+            EndDate = end.ToString("yyyy-MM-dd"),
             Pages = await QueryPagesAsync(service, start, end, cancellationToken).ConfigureAwait(false),
             Queries = await QueryQueriesAsync(service, start, end, cancellationToken).ConfigureAwait(false)
         };

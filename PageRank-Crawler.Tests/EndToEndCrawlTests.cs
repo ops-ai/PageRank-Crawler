@@ -38,6 +38,17 @@ public class EndToEndCrawlTests
         Assert.Contains(snapshot.Issues, issue => issue.Code == "rendered-only-links" && issue.Url.EndsWith("/js-page"));
         Assert.Contains(snapshot.Suggestions, suggestion => suggestion.Keyword == "fixture topic" && suggestion.ToUrl.EndsWith("/target"));
         Assert.Contains(snapshot.Duplicates, duplicate => duplicate.Distance <= 3);
+
+        var store = snapshot.Pages.Single(page => page.Url.EndsWith("/store/", StringComparison.Ordinal));
+        Assert.Equal(200, store.StatusCode);
+        Assert.True(store.Indexable);
+        Assert.Equal(store.WordCount, store.RawWordCount);
+        Assert.True(store.RawWordCount > 10);
+        Assert.Equal("", store.Error);
+        var slashless = snapshot.Pages.Single(page => page.Url.EndsWith("/store", StringComparison.Ordinal));
+        Assert.Equal(308, slashless.StatusCode);
+        Assert.Equal(store.Url, slashless.IndexableTarget);
+        Assert.DoesNotContain(snapshot.Issues, issue => issue.Code == "rendered-only-content" && issue.Url.Contains("/store", StringComparison.Ordinal));
     }
 
     private sealed class FixtureSite : IAsyncDisposable
@@ -144,6 +155,12 @@ public class EndToEndCrawlTests
                     case "/orphan":
                         Html(response, Page("Orphan", "Orphan", "<p>Nobody links here.</p>"));
                         return;
+                    case "/store":
+                        Redirect(response, $"{BaseUri}store/", 308);
+                        return;
+                    case "/store/":
+                        Html(response, Page("Store", "Store", "<p>This store page is only served at the address that ends in a slash, and the other form redirects to it.</p>"));
+                        return;
                     default:
                         Html(response, Page("Home", "Home", """
                             <p>Welcome.</p>
@@ -156,6 +173,7 @@ public class EndToEndCrawlTests
                               <a href="/dup-a">Dup A</a>
                               <a href="/dup-b">Dup B</a>
                               <a href="/about">About</a>
+                              <a href="/store">Store</a>
                             </nav>
                             """));
                         return;
@@ -182,9 +200,9 @@ public class EndToEndCrawlTests
             response.Close();
         }
 
-        private static void Redirect(HttpListenerResponse response, string location)
+        private static void Redirect(HttpListenerResponse response, string location, int status = 301)
         {
-            response.StatusCode = 301;
+            response.StatusCode = status;
             response.Headers["Location"] = location;
             response.ContentLength64 = 0;
             response.Close();

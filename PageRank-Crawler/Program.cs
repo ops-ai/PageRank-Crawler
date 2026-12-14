@@ -34,7 +34,7 @@ public static class Program
                     await CrawlCommand.RunAsync(config, logger, args[1]).ConfigureAwait(false);
                     return 0;
                 case "gsc":
-                    await GscCommand.RunAsync(config, logger, CancellationToken.None).ConfigureAwait(false);
+                    await GscCommand.RunAsync(config, logger, args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false);
                     return 0;
                 case "diff":
                     DiffCommand.Run(config, logger, args.Skip(1).ToArray());
@@ -64,6 +64,7 @@ public static class Program
               crawl <url>     Crawl a site as Googlebot Smartphone and write a report
               <url>           Same as crawl
               gsc             Import Search Console and join it to the latest crawl
+              gsc --csv <dir> Same, from the CSV files of a Search Console export
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
               whatif <file>   Recompute indexable PageRank after link edits in a CSV
 

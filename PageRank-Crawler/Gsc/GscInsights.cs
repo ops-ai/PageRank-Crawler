@@ -37,6 +37,17 @@ public sealed class GscImport
     public List<GscQueryRow> Queries { get; set; } = [];
 
     public List<GscInspection> Inspections { get; set; } = [];
+
+    public string Source { get; set; } = "";
+
+    public string StartDate { get; set; } = "";
+
+    public string EndDate { get; set; } = "";
+
+    /// <summary>Property-wide totals when the source reports them. Page rows do not add up to these.</summary>
+    public double TotalClicks { get; set; }
+
+    public double TotalImpressions { get; set; }
 }
 
 public static class GscInsights
@@ -51,8 +62,55 @@ public static class GscInsights
         "gsc-page-not-crawled"
     ];
 
+    /// <summary>
+    /// Drops rows for hosts the crawl did not cover (a domain property reports every subdomain)
+    /// and describes what was kept and what was left out.
+    /// </summary>
+    public static GscSummary KeepCrawledHosts(GscImport import, UrlNormalizer normalizer)
+    {
+        var summary = new GscSummary
+        {
+            Source = import.Source,
+            StartDate = import.StartDate,
+            EndDate = import.EndDate,
+            Clicks = import.TotalClicks,
+            Impressions = import.TotalImpressions,
+            HasInspections = import.Inspections.Count > 0,
+            QueriesHavePages = import.Queries.Any(query => query.Page.Length > 0)
+        };
+
+        var other = import.Pages.Where(page => !normalizer.IsInternal(page.Url)).ToList();
+        summary.OtherHosts = other
+            .GroupBy(page => Uri.TryCreate(page.Url, UriKind.Absolute, out var uri) ? uri.Host : page.Url, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new GscHostTotal
+            {
+                Host = group.Key,
+                Urls = group.Count(),
+                Clicks = group.Sum(page => page.Clicks),
+                Impressions = group.Sum(page => page.Impressions)
+            })
+            .OrderByDescending(host => host.Clicks)
+            .ToList();
+
+        import.Pages.RemoveAll(page => !normalizer.IsInternal(page.Url));
+        import.Queries.RemoveAll(query => query.Page.Length > 0 && !normalizer.IsInternal(query.Page));
+        summary.PageRows = import.Pages.Count;
+        summary.QueryRows = import.Queries.Count;
+        return summary;
+    }
+
     public static void Apply(RunSnapshot snapshot, GscImport import, GscConfig config, UrlNormalizer normalizer, IReadOnlyCollection<string> keywords)
     {
+        // A second import replaces the first instead of adding to it.
+        snapshot.Pages.RemoveAll(page => page.GscOnly);
+        foreach (var page in snapshot.Pages)
+        {
+            page.Clicks = 0;
+            page.Impressions = 0;
+            page.Ctr = 0;
+            page.AvgPosition = 0;
+        }
+
         var known = snapshot.Pages.Select(page => page.Url).ToHashSet(StringComparer.Ordinal);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
@@ -61,7 +119,7 @@ public static class GscInsights
             var url = normalizer.Normalize(metric.Url) ?? metric.Url;
             if (!pages.TryGetValue(url, out var page))
             {
-                page = new SnapshotPage { Url = url, FinalUrl = url, IndexableReason = "not-crawled", RobotsAllowed = true };
+                page = new SnapshotPage { Url = url, FinalUrl = url, IndexableReason = "not-crawled", RobotsAllowed = true, GscOnly = true };
                 snapshot.Pages.Add(page);
                 pages[url] = page;
             }
@@ -102,10 +160,11 @@ public static class GscInsights
             yield return new Issue { Code = "high-pagerank-low-impressions", Url = page.Url, Detail = $"Indexable PageRank {page.IndexablePageRank:0.0000} with {page.Impressions:0} impressions" };
 
         var keywordSet = keywords.Select(keyword => keyword.Trim().ToLowerInvariant()).Where(keyword => keyword.Length > 0).ToHashSet(StringComparer.Ordinal);
-        foreach (var query in snapshot.Queries.Where(query => query.Position is >= 8 and <= 20 && query.Impressions >= config.StrikingDistanceMinImpressions))
+        // Largest first: rows without a page all get the same priority, and the sort that follows is stable.
+        foreach (var query in snapshot.Queries.Where(query => query.Position is >= 8 and <= 20 && query.Impressions >= config.StrikingDistanceMinImpressions).OrderByDescending(query => query.Impressions))
             yield return new Issue { Code = "striking-distance", Url = query.Page, Detail = $"\"{query.Query}\" averages position {query.Position:0.0} with {query.Impressions:0} impressions" };
 
-        foreach (var query in snapshot.Queries.Where(query => query.Impressions >= config.MissingKeywordMinImpressions && !keywordSet.Contains(query.Query.Trim().ToLowerInvariant())))
+        foreach (var query in snapshot.Queries.Where(query => query.Impressions >= config.MissingKeywordMinImpressions && !keywordSet.Contains(query.Query.Trim().ToLowerInvariant())).OrderByDescending(query => query.Impressions))
             yield return new Issue { Code = "query-missing-from-keywords", Url = query.Page, Detail = $"\"{query.Query}\" has {query.Impressions:0} impressions and is not in keywords.txt" };
 
         foreach (var page in snapshot.Pages.Where(page => page.Indexable && IsNotIndexed(page)))
@@ -120,7 +179,20 @@ public static class GscInsights
         }
 
         foreach (var page in snapshot.Pages.Where(page => page.Impressions > 0 && !crawled.Contains(page.Url)))
-            yield return new Issue { Code = "gsc-page-not-crawled", Url = page.Url, Detail = $"{page.Impressions:0} impressions on a URL the crawl did not reach" };
+            yield return new Issue { Code = "gsc-page-not-crawled", Url = page.Url, Detail = DescribeUnreached(page) };
+    }
+
+    /// <summary>The detail for a URL Google shows and the crawl did not reach, with its live status once that has been checked.</summary>
+    public static string DescribeUnreached(SnapshotPage page)
+    {
+        var seen = $"{page.Clicks:0} clicks and {page.Impressions:0} impressions on a URL the crawl did not reach.";
+        return page.StatusCode switch
+        {
+            0 => seen,
+            >= 300 and < 400 => $"{seen} It redirects ({page.StatusCode}) to {page.FinalUrl}",
+            >= 400 => $"{seen} It returns {page.StatusCode}.",
+            _ => $"{seen} It returns {page.StatusCode}, and no crawled page links to it."
+        };
     }
 
     private static bool IsNotIndexed(SnapshotPage page)

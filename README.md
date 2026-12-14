@@ -102,7 +102,23 @@ Share the property with a service account, then set:
 
 The workbook then adds **GSC Pages**, **GSC Queries**, and **Opportunities**: high PageRank with few impressions, queries sitting in positions 8-20, pages we consider indexable that Google has not indexed, canonicals Google disagrees with, queries missing from `keywords.txt`, and URLs Google already ranks that this crawl never reached.
 
+### From a CSV export
+
+Without API access, export the Performance report from Search Console (Export, then Download CSV), unzip it, and point `gsc` at the folder:
+
+```bash
+dotnet run --project PageRank-Crawler -- gsc --csv runs/gsc
+```
+
+It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it than the API:
+
+- Queries come without the page that ranked, so query rows have no URL.
+- There is no URL inspection data, so the "not indexed" and "Google chose another canonical" checks are skipped.
+- A domain property covers every host. Rows for hosts outside the crawl are left out, and the Summary sheet lists them with their clicks.
+
 ## How to read the report
+
+**Summary** is the first sheet: page counts, the Search Console period and totals, and each issue type with its row count, what it means and what to do.
 
 **Issues** is the list to work from. Rules added across the crawl:
 

@@ -228,7 +228,7 @@ public sealed class Neo4jGraphStore : IAsyncDisposable
                 .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var chunk in snapshot.Queries.Chunk(300))
+        foreach (var chunk in snapshot.Queries.Where(query => query.Page.Length > 0).Chunk(300))
         {
             await _client.Cypher
                 .Unwind(chunk, "row")

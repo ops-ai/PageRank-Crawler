@@ -7,10 +7,11 @@ public class UrlNormalizerTests
     private readonly UrlNormalizer _normalizer = new(new Uri("https://Example.com/start"), ["utm_source", "gclid"], ["www.example.com"]);
 
     [Theory]
-    [InlineData("https://Example.com/Path/", "https://example.com/Path")]
+    [InlineData("https://Example.com/Path", "https://example.com/Path")]
     [InlineData("https://example.com/Path#section", "https://example.com/Path")]
     [InlineData("https://example.com/Path?utm_source=ad&b=2&a=1", "https://example.com/Path?a=1&b=2")]
-    [InlineData("/locations/Dallas/", "https://example.com/locations/Dallas")]
+    [InlineData("/locations/Dallas/", "https://example.com/locations/Dallas/")]
+    [InlineData("https://example.com", "https://example.com/")]
     [InlineData("mailto:hello@example.com", null)]
     [InlineData("tel:+15551212", null)]
     public void Normalizes_scheme_host_query_and_drops_non_http(string input, string? expected)
@@ -22,7 +23,14 @@ public class UrlNormalizerTests
     public void Keeps_a_non_default_port()
     {
         var normalizer = new UrlNormalizer(new Uri("http://127.0.0.1:54321/"));
-        Assert.Equal("http://127.0.0.1:54321/wash", normalizer.Normalize("http://127.0.0.1:54321/wash/"));
+        Assert.Equal("http://127.0.0.1:54321/wash", normalizer.Normalize("http://127.0.0.1:54321/wash"));
+    }
+
+    [Fact]
+    public void Keeps_the_trailing_slash_so_both_forms_stay_distinct()
+    {
+        Assert.Equal("https://example.com/locations/dallas/", _normalizer.Normalize("https://example.com/locations/dallas/"));
+        Assert.NotEqual(_normalizer.Normalize("/locations/dallas"), _normalizer.Normalize("/locations/dallas/"));
     }
 
     [Fact]

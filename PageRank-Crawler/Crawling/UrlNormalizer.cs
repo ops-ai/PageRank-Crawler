@@ -44,10 +44,9 @@ public sealed class UrlNormalizer
             Fragment = ""
         };
 
-        var path = uri.AbsolutePath;
-        if (path.Length > 1)
-            path = path.TrimEnd('/');
-        builder.Path = string.IsNullOrEmpty(path) ? "/" : path;
+        // The trailing slash stays: /a and /a/ are different URLs to the server and to Google,
+        // and stripping it turns a redirect from one to the other into a loop.
+        builder.Path = string.IsNullOrEmpty(uri.AbsolutePath) ? "/" : uri.AbsolutePath;
         builder.Query = BuildQuery(uri.Query);
         return builder.Uri.AbsoluteUri;
     }

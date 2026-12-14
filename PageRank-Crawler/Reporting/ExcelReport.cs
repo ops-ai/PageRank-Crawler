@@ -16,6 +16,7 @@ public static class ExcelReport
         using var package = new ExcelPackage(stream);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
+        AddSummary(package, snapshot);
         Add(package, "Issues", snapshot.Issues.Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
         Add(package, "Page Stats", snapshot.Pages.Select(PageStatRow.From));
         Add(package, "Inbound Links", CountLinks(snapshot.Links.Where(link => !link.External), link => link.To, pages));
@@ -74,6 +75,132 @@ public static class ExcelReport
     {
         if (Interlocked.Exchange(ref _licenseSet, 1) == 0)
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
+    }
+
+    private static void AddSummary(ExcelPackage package, RunSnapshot snapshot)
+    {
+        var sheet = package.Workbook.Worksheets.Add("Summary");
+        sheet.Column(1).Width = 40;
+        sheet.Column(2).Width = 34;
+        sheet.Column(3).Width = 70;
+        sheet.Column(4).Width = 70;
+        sheet.Column(3).Style.WrapText = true;
+        sheet.Column(4).Style.WrapText = true;
+
+        var row = 1;
+        sheet.Cells[row, 1].Value = $"{snapshot.Host}: crawl and Search Console summary";
+        sheet.Cells[row, 1].Style.Font.Bold = true;
+        sheet.Cells[row, 1].Style.Font.Size = 14;
+        row += 2;
+
+        void Heading(string text)
+        {
+            sheet.Cells[row, 1].Value = text;
+            sheet.Cells[row, 1].Style.Font.Bold = true;
+            row++;
+        }
+
+        void Line(string label, object value)
+        {
+            sheet.Cells[row, 1].Value = label;
+            sheet.Cells[row, 2].Value = value;
+            sheet.Cells[row, 2].Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Left;
+            row++;
+        }
+
+        void Note(string text)
+        {
+            sheet.Cells[row, 1].Value = text;
+            row++;
+        }
+
+        var crawled = snapshot.Pages.Where(page => !page.GscOnly).ToList();
+        var fetched = crawled.Where(page => page.StatusCode > 0).ToList();
+        Heading("Crawl");
+        Line("Crawled", snapshot.CrawledAt.ToString("yyyy-MM-dd HH:mm"));
+        Line("Start URL", snapshot.StartUrl);
+        Line("URLs fetched", fetched.Count);
+        Line("Returned a page (200)", fetched.Count(page => page.StatusCode == 200));
+        Line("Indexable pages", crawled.Count(page => page.Indexable));
+        Line("Marked noindex", crawled.Count(page => page.IndexableReason == "noindex"));
+        Line("Canonical points to another URL", crawled.Count(page => page.IndexableReason == "canonicalized"));
+        Line("Redirects", fetched.Count(page => page.StatusCode is >= 300 and < 400));
+        Line("Errors (4xx and 5xx)", fetched.Count(page => page.StatusCode >= 400));
+        Line("Blocked by robots.txt", crawled.Count(page => !page.RobotsAllowed));
+        Line("URLs in the sitemap", crawled.Count(page => page.InSitemap));
+        Line("Indexable pages missing from the sitemap", crawled.Count(page => page.Indexable && !page.InSitemap));
+        row++;
+
+        Heading("Search Console");
+        var gsc = snapshot.Gsc;
+        if (!snapshot.GscImported)
+        {
+            Note("Not imported. Run the gsc command to add clicks, impressions and the Opportunities sheet.");
+        }
+        else
+        {
+            if (gsc != null)
+            {
+                Line("Source", gsc.Source);
+                if (gsc.StartDate.Length > 0)
+                    Line("Period", $"{gsc.StartDate} to {gsc.EndDate}");
+                if (gsc.Impressions > 0)
+                {
+                    Line("Clicks, whole property", gsc.Clicks);
+                    Line("Impressions, whole property", gsc.Impressions);
+                }
+            }
+
+            var joined = snapshot.Pages.Where(page => page.Impressions > 0 || page.Clicks > 0).ToList();
+            Line($"URLs on {snapshot.Host} with impressions", joined.Count);
+            Line("Clicks on those URLs", joined.Sum(page => page.Clicks));
+            Line("Query rows", snapshot.Queries.Count);
+            var unreached = snapshot.Pages.Where(page => page.GscOnly).ToList();
+            if (unreached.Count > 0)
+            {
+                var gone = unreached.Where(page => page.StatusCode >= 400).ToList();
+                Line("URLs Google shows that the crawl did not reach", unreached.Count);
+                Line("Of those, now returning an error", gone.Count);
+                Line("Clicks on the URLs returning an error", gone.Sum(page => page.Clicks));
+            }
+
+            if (gsc != null)
+            {
+                foreach (var host in gsc.OtherHosts)
+                    Line($"Left out: {host.Host}", $"{host.Urls} URLs, {host.Clicks:#,0} clicks");
+                if (gsc.OtherHosts.Count > 0)
+                    Note("The crawl covered one host, so URLs that Search Console reports on other hosts are not in this workbook.");
+                if (!gsc.QueriesHavePages)
+                    Note("This source lists queries without the page that ranked, so query rows have no URL.");
+                if (!gsc.HasInspections)
+                    Note("This source has no URL inspection data, so indexable-not-indexed and google-canonical-mismatch are not checked.");
+            }
+        }
+
+        row++;
+        Heading("Issues by type");
+        Note("The Issues sheet lists every row, ordered by internal link weight and impressions. Opportunities repeats the Search Console rows on their own.");
+        var header = row;
+        sheet.Cells[row, 1].Value = "Issue";
+        sheet.Cells[row, 2].Value = "Rows";
+        sheet.Cells[row, 3].Value = "What it means";
+        sheet.Cells[row, 4].Value = "What to do";
+        sheet.Cells[header, 1, header, 4].Style.Font.Bold = true;
+        row++;
+        foreach (var group in snapshot.Issues.GroupBy(issue => issue.Code, StringComparer.Ordinal).OrderByDescending(group => group.Count()).ThenBy(group => group.Key, StringComparer.Ordinal))
+        {
+            sheet.Cells[row, 1].Value = group.Key;
+            sheet.Cells[row, 2].Value = group.Count();
+            sheet.Cells[row, 2].Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Left;
+            sheet.Cells[row, 3].Value = IssueGuide.Meaning(group.Key);
+            sheet.Cells[row, 4].Value = IssueGuide.Action(group.Key);
+            row++;
+        }
+
+        if (snapshot.Issues.Count == 0)
+            Note("None");
+
+        sheet.Cells[1, 1, row, 4].Style.VerticalAlignment = OfficeOpenXml.Style.ExcelVerticalAlignment.Top;
     }
 
     private static void Add<T>(ExcelPackage package, string name, IEnumerable<T> rows)

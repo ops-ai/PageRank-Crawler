@@ -214,6 +214,40 @@ public sealed class GscQueryRow
     public double Position { get; set; }
 }
 
+public sealed class GscHostTotal
+{
+    public string Host { get; set; } = "";
+
+    public int Urls { get; set; }
+
+    public double Clicks { get; set; }
+
+    public double Impressions { get; set; }
+}
+
+public sealed class GscSummary
+{
+    public string Source { get; set; } = "";
+
+    public string StartDate { get; set; } = "";
+
+    public string EndDate { get; set; } = "";
+
+    public double Clicks { get; set; }
+
+    public double Impressions { get; set; }
+
+    public int PageRows { get; set; }
+
+    public int QueryRows { get; set; }
+
+    public bool HasInspections { get; set; }
+
+    public bool QueriesHavePages { get; set; }
+
+    public List<GscHostTotal> OtherHosts { get; set; } = [];
+}
+
 public sealed class SnapshotPage
 {
     public string Url { get; set; } = "";
@@ -313,6 +347,9 @@ public sealed class SnapshotPage
     public string LastCrawlTime { get; set; } = "";
 
     public string SimHash { get; set; } = "";
+
+    /// <summary>True for a URL that came from Search Console and that the crawl never reached.</summary>
+    public bool GscOnly { get; set; }
 }
 
 public sealed class RunSnapshot
@@ -324,6 +361,8 @@ public sealed class RunSnapshot
     public DateTimeOffset CrawledAt { get; set; }
 
     public bool GscImported { get; set; }
+
+    public GscSummary? Gsc { get; set; }
 
     public List<SnapshotPage> Pages { get; set; } = [];
 
