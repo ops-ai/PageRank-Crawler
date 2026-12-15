@@ -11,7 +11,7 @@ public class AnalysisTests
     [Fact]
     public void Classifies_indexability_and_folds_rank_through_redirects_and_canonicals()
     {
-        var home = Page("https://example.com/", text: "home car wash", links:
+        var home = Page("https://example.com/", text: "home book shop", links:
         [
             Link("https://example.com/", "https://example.com/old", "main"),
             Link("https://example.com/", "https://example.com/canonical", "main"),
@@ -24,23 +24,23 @@ public class AnalysisTests
             new RedirectHop { From = "https://example.com/mid", To = "https://example.com/target", StatusCode = 301 }
         ];
         var mid = Page("https://example.com/mid", status: 301, finalUrl: "https://example.com/target");
-        var target = Page("https://example.com/target", title: "Car wash", h1: "Car wash", text: "The best car wash");
-        var canonical = Page("https://example.com/canonical", title: "Car wash", canonical: "https://example.com/target");
+        var target = Page("https://example.com/target", title: "Book shop", h1: "Book shop", text: "The best book shop");
+        var canonical = Page("https://example.com/canonical", title: "Book shop", canonical: "https://example.com/target");
         var noindex = Page("https://example.com/noindex", metaRobots: "noindex");
         var blocked = Page("https://example.com/secret", status: 0, robotsAllowed: false);
         blocked.Links = [];
         home.Links.Add(Link("https://example.com/", "https://example.com/secret", "main"));
 
-        var other = Page("https://example.com/other", title: "Car wash", h1: "Car wash");
+        var other = Page("https://example.com/other", title: "Book shop", h1: "Book shop");
         home.Links.Add(Link("https://example.com/", "https://example.com/other", "main"));
 
-        var snapshot = Analyze([home, old, mid, target, canonical, noindex, blocked, other], ["car wash"], new CrawlConfig
+        var snapshot = Analyze([home, old, mid, target, canonical, noindex, blocked, other], ["book shop"], new CrawlConfig
         {
             CrawlTrapThreshold = 2,
             StructuredDataExpectations = [new StructuredDataExpectation { UrlPattern = "/target", RequiredTypes = ["LocalBusiness"] }]
         });
         snapshot.Patterns = [new PatternStat { Pattern = "/filter?color", Discovered = 5, Crawled = 2 }];
-        snapshot.Issues = IssueDetector.Detect(snapshot, ["car wash"], new CrawlConfig
+        snapshot.Issues = IssueDetector.Detect(snapshot, ["book shop"], new CrawlConfig
         {
             CrawlTrapThreshold = 2,
             StructuredDataExpectations = [new StructuredDataExpectation { UrlPattern = "/target", RequiredTypes = ["LocalBusiness"] }]
@@ -58,7 +58,7 @@ public class AnalysisTests
         Assert.Contains(snapshot.Issues, issue => issue.Code == "keyword-cannibalization");
         Assert.Contains(snapshot.Issues, issue => issue.Code == "missing-structured-data" && issue.Url.EndsWith("/target"));
         Assert.Contains(snapshot.Issues, issue => issue.Code == "crawl-trap");
-        Assert.Contains(snapshot.Suggestions, suggestion => suggestion.Keyword == "car wash" && suggestion.ToUrl.EndsWith("/target"));
+        Assert.Contains(snapshot.Suggestions, suggestion => suggestion.Keyword == "book shop" && suggestion.ToUrl.EndsWith("/target"));
     }
 
     [Fact]
@@ -66,14 +66,14 @@ public class AnalysisTests
     {
         var hits = KeywordAnalyzer.Analyze(
             [
-                Page("https://example.com/carpet", title: "Carpet cleaning", text: "carpet"),
-                Page("https://example.com/wash", title: "Car wash near me", text: "car wash near me")
+                Page("https://example.com/catalog", title: "Bookmark catalog", text: "bookmark"),
+                Page("https://example.com/shop", title: "Book shop near me", text: "book shop near me")
             ],
             [],
-            ["car", "car wash"]);
+            ["book", "book shop"]);
 
-        Assert.DoesNotContain(hits, hit => hit.Url.EndsWith("/carpet") && hit.Keyword == "car");
-        var title = hits.Single(hit => hit.Url.EndsWith("/wash") && hit.Keyword == "car wash");
+        Assert.DoesNotContain(hits, hit => hit.Url.EndsWith("/catalog") && hit.Keyword == "book");
+        var title = hits.Single(hit => hit.Url.EndsWith("/shop") && hit.Keyword == "book shop");
         Assert.Equal(1, title.TitleHits);
         Assert.True(title.Score > 10);
     }
@@ -81,7 +81,7 @@ public class AnalysisTests
     [Fact]
     public void SimHash_clusters_near_duplicate_text()
     {
-        var words = string.Join(' ', Enumerable.Repeat("express wash membership details for local drivers", 8));
+        var words = string.Join(' ', Enumerable.Repeat("community reading group details for local visitors", 8));
         var same = SimHash.Compute(TextTokens.Tokenize(words));
         var close = SimHash.Compute(TextTokens.Tokenize(words + " tonight"));
         var other = SimHash.Compute(TextTokens.Tokenize(string.Join(' ', Enumerable.Repeat("unrelated bakery hours and sourdough", 8))));
@@ -134,7 +134,7 @@ public class AnalysisTests
             ],
             Queries =
             [
-                new GscQueryRow { Query = "car wash near me", Page = "https://example.com/", Impressions = 40, Position = 11, Clicks = 1 },
+                new GscQueryRow { Query = "book shop near me", Page = "https://example.com/", Impressions = 40, Position = 11, Clicks = 1 },
                 new GscQueryRow { Query = "known", Page = "https://example.com/missing", Impressions = 5, Position = 3 }
             ]
         };
@@ -142,7 +142,7 @@ public class AnalysisTests
         GscInsights.Apply(snapshot, import, new GscConfig { LowImpressionThreshold = 10, StrikingDistanceMinImpressions = 20, MissingKeywordMinImpressions = 20 }, new Crawling.UrlNormalizer(new Uri("https://example.com/")), ["known"]);
 
         Assert.Contains(snapshot.Issues, issue => issue.Code == "high-pagerank-low-impressions");
-        Assert.Contains(snapshot.Issues, issue => issue.Code == "striking-distance" && issue.Detail.Contains("car wash near me"));
+        Assert.Contains(snapshot.Issues, issue => issue.Code == "striking-distance" && issue.Detail.Contains("book shop near me"));
         Assert.Contains(snapshot.Issues, issue => issue.Code == "query-missing-from-keywords");
         Assert.Contains(snapshot.Issues, issue => issue.Code == "gsc-page-not-crawled");
         Assert.True(snapshot.Issues[0].Priority >= snapshot.Issues[^1].Priority);

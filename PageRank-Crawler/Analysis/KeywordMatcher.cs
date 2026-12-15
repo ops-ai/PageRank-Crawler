@@ -4,7 +4,7 @@ namespace PageRank_Crawler.Analysis;
 /// Decides whether a text is about a keyword the way a search engine would, not by exact phrase.
 /// Case and punctuation are ignored. Small words (in, of, the) are ignored. Word order is ignored.
 /// Singular and plural are one word, a state name and its code are one word, and a keyword written
-/// as one word matches the two words on the page (carwash, car wash).
+/// as one word matches the two words on the page (bookshop, book shop).
 /// </summary>
 public sealed class KeywordMatcher
 {
@@ -153,7 +153,7 @@ public static class KeywordWords
 
     /// <summary>
     /// The words a page must hold for the keyword. Small words are dropped, except the last word:
-    /// there a small word is usually a state (car wash richmond in).
+    /// there a small word is usually a state (book shop richmond in).
     /// </summary>
     public static IReadOnlyList<string> OfKeyword(string keyword)
     {
@@ -164,7 +164,7 @@ public static class KeywordWords
 
     /// <summary>
     /// Where each word stands in the text. Small words do not move the position on, so they add no distance.
-    /// Two neighbouring words are also listed joined, so "car wash" holds "carwash".
+    /// Two neighbouring words are also listed joined, so "book shop" holds "bookshop".
     /// </summary>
     public static Dictionary<string, List<int>> PositionsIn(string text)
     {

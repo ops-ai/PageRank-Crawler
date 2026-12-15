@@ -23,8 +23,8 @@ public class SearchConsoleCsvTests : IDisposable
 
             """);
         File.WriteAllText(Path.Combine(_directory, "Queries.csv"), "Top queries,Clicks,Impressions,CTR,Position\r\n"
-            + "car wash near me,10,400,2.5%,8.48\r\n"
-            + "\"wash, wax and \"\"shine\"\"\",1,25,4%,12\r\n");
+            + "book shop near me,10,400,2.5%,8.48\r\n"
+            + "\"bread, butter and \"\"jam\"\"\",1,25,4%,12\r\n");
         File.WriteAllText(Path.Combine(_directory, "Chart.csv"), """
             Date,Clicks,Impressions,CTR,Position
             2026-09-11,60,900,6.67%,6.1
@@ -48,7 +48,7 @@ public class SearchConsoleCsvTests : IDisposable
         Assert.Equal(4.2, dallas.Position, 6);
 
         Assert.Equal(2, import.Queries.Count);
-        Assert.Equal("wash, wax and \"shine\"", import.Queries[1].Query);
+        Assert.Equal("bread, butter and \"jam\"", import.Queries[1].Query);
         Assert.Equal("", import.Queries[1].Page);
         Assert.Equal(8.48, import.Queries[0].Position, 6);
 

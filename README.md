@@ -140,16 +140,16 @@ It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it th
 
 A keyword counts when all of its words are present, not only as an exact phrase. This follows how a search engine reads a page:
 
-- Case and punctuation are ignored: `Car Wash - Dublin, OH` holds `car wash dublin oh`.
-- Small words (a, an, and, at, by, for, in, of, on, or, the, to, with) are ignored, on the page and in the keyword. A small word at the end of a keyword is kept, because there it is usually a state: `car wash richmond in`.
-- Word order is ignored: `Dublin Car Wash` holds `car wash dublin`.
-- Singular and plural are one word: `car washes` and `car wash`.
+- Case and punctuation are ignored: `Book Shop - Dublin, OH` holds `book shop dublin oh`.
+- Small words (a, an, and, at, by, for, in, of, on, or, the, to, with) are ignored, on the page and in the keyword. A small word at the end of a keyword is kept, because there it is usually a state: `book shop richmond in`.
+- Word order is ignored: `Dublin Book Shop` holds `book shop dublin`.
+- Singular and plural are one word: `book shops` and `book shop`.
 - A US state name and its code are one word: `ohio` and `oh`. Maine is the exception, because its code would make `near me` match pages about Maine.
-- A keyword written as one word matches the two words on the page: `carwash` and `car wash`. The reverse is not matched.
+- A keyword written as one word matches the two words on the page: `bookshop` and `book shop`. The reverse is not matched.
 
 In a title, H1, heading, meta description, image alt text, URL or link text, the words can stand anywhere in that one text. Two headings do not add up to one keyword. In body text the words must stand close together, with at most three other words among them, and each such place counts once.
 
-What this does not do: synonyms (`auto wash` for `car wash`), misspellings, and the way Google answers `near me` from where the searcher is.
+What this does not do: synonyms (`bookstore` for `book shop`), misspellings, and the way Google answers `near me` from where the searcher is.
 
 **Page Stats** includes both scores. `PageRank` is the unweighted graph of every internal page. `IndexablePageRank` keeps only indexable pages, follows redirects and canonicals to their target, drops `nofollow` edges, and weights the rest by where the link sits on the page.
 

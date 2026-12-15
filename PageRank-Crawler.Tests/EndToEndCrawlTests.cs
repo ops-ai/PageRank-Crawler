@@ -55,7 +55,7 @@ public class EndToEndCrawlTests
     {
         private readonly HttpListener _listener = new();
         private readonly CancellationTokenSource _stop = new();
-        private readonly string _words = string.Join(' ', Enumerable.Repeat("express wash membership details for local drivers who visit often", 6));
+        private readonly string _words = string.Join(' ', Enumerable.Repeat("community reading group details for local visitors who stop by often", 6));
 
         public FixtureSite()
         {

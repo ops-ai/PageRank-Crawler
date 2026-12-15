@@ -46,13 +46,13 @@ public class RobotsAndSitemapTests
             """;
         const string urlset = """
             <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-              <url><loc>https://example.com/wash</loc></url>
+              <url><loc>https://example.com/shop</loc></url>
             </urlset>
             """;
 
         Assert.True(SitemapReader.IsIndex(index));
         Assert.False(SitemapReader.IsIndex(urlset));
         Assert.Equal("https://example.com/a.xml", SitemapReader.ParseLocs(index).Single());
-        Assert.Equal("https://example.com/wash", SitemapReader.ParseLocs(urlset).Single());
+        Assert.Equal("https://example.com/shop", SitemapReader.ParseLocs(urlset).Single());
     }
 }

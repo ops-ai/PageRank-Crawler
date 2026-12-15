@@ -12,19 +12,19 @@ public class PageExtractorTests
         const string html = """
             <html>
               <head>
-                <title>Express wash</title>
-                <meta name="description" content="Fast wash">
+                <title>Book shop</title>
+                <meta name="description" content="Open daily">
                 <meta name="robots" content="noindex, nofollow">
                 <link rel="canonical" href="/target">
-                <script type="application/ld+json">{"@type":"LocalBusiness","name":"EWC"}</script>
-                <script>var secret = "not visible car wash";</script>
+                <script type="application/ld+json">{"@type":"LocalBusiness","name":"Example"}</script>
+                <script>var secret = "not visible secret note";</script>
               </head>
               <body>
-                <header><nav><a href="/locations">Find a wash</a></nav></header>
+                <header><nav><a href="/locations">Find a shop</a></nav></header>
                 <main>
-                  <h1>Express wash</h1>
-                  <h2>Memberships</h2>
-                  <img alt="Tunnel entrance" src="/tunnel.jpg">
+                  <h1>Book shop</h1>
+                  <h2>Hours</h2>
+                  <img alt="Front entrance" src="/entrance.jpg">
                   <a href="mailto:hi@example.com">Email</a>
                   <a href="https://maps.google.com/place">Map</a>
                 </main>
@@ -34,14 +34,14 @@ public class PageExtractorTests
 
         var page = PageExtractor.FromHtml(html, new Uri("https://example.com/locations/dallas"));
 
-        Assert.Equal("Express wash", page.Title);
-        Assert.Equal("Fast wash", page.MetaDescription);
+        Assert.Equal("Book shop", page.Title);
+        Assert.Equal("Open daily", page.MetaDescription);
         Assert.Equal("noindex, nofollow", page.MetaRobots);
         Assert.Equal("https://example.com/target", page.Canonical);
-        Assert.Equal("Express wash", page.H1);
-        Assert.Contains("Memberships", page.Headings);
+        Assert.Equal("Book shop", page.H1);
+        Assert.Contains("Hours", page.Headings);
         Assert.Contains("LocalBusiness", page.JsonLdTypes);
-        Assert.Contains("Tunnel entrance", page.ImgAlts);
+        Assert.Contains("Front entrance", page.ImgAlts);
         Assert.DoesNotContain("not visible", page.VisibleText);
         Assert.Contains(page.Links, link => link.Href == "https://example.com/locations" && link.Region == "nav");
         Assert.Contains(page.Links, link => link.Href == "https://maps.google.com/place" && link.Region == "main");

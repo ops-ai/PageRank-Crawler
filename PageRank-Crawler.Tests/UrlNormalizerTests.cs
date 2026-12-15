@@ -23,7 +23,7 @@ public class UrlNormalizerTests
     public void Keeps_a_non_default_port()
     {
         var normalizer = new UrlNormalizer(new Uri("http://127.0.0.1:54321/"));
-        Assert.Equal("http://127.0.0.1:54321/wash", normalizer.Normalize("http://127.0.0.1:54321/wash"));
+        Assert.Equal("http://127.0.0.1:54321/shop", normalizer.Normalize("http://127.0.0.1:54321/shop"));
     }
 
     [Fact]
