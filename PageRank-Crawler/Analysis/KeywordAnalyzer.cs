@@ -2,37 +2,6 @@ using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Analysis;
 
-public sealed class KeywordMatcher
-{
-    private readonly AhoCorasick.Trie<string, string> _trie = new();
-    private readonly bool _ready;
-
-    public KeywordMatcher(IEnumerable<string> keywords)
-    {
-        foreach (var keyword in keywords.Select(keyword => keyword.Trim().ToLowerInvariant()).Where(keyword => keyword.Length > 0).Distinct())
-        {
-            var tokens = TextTokens.Tokenize(keyword);
-            if (tokens.Count > 0)
-                _trie.Add(tokens, keyword);
-        }
-
-        _trie.Build();
-        _ready = true;
-    }
-
-    public IReadOnlyDictionary<string, int> Count(string? text)
-    {
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        if (!_ready || string.IsNullOrWhiteSpace(text))
-            return counts;
-
-        foreach (var keyword in _trie.Find(TextTokens.Tokenize(text)))
-            counts[keyword] = counts.GetValueOrDefault(keyword) + 1;
-
-        return counts;
-    }
-}
-
 public static class KeywordAnalyzer
 {
     public static List<KeywordHit> Analyze(IReadOnlyList<PageSnapshot> pages, IReadOnlyList<SnapshotLink> links, IEnumerable<string> keywords)
@@ -56,18 +25,32 @@ public static class KeywordAnalyzer
             if (page.StatusCode != 200)
                 continue;
 
-            Apply(page.Url, matcher.Count(page.Title), (hit, _) => hit.TitleHits = 1, Touch);
-            Apply(page.Url, matcher.Count(page.H1), (hit, _) => hit.H1Hits = 1, Touch);
-            Apply(page.Url, matcher.Count(string.Join('\n', page.Headings)), (hit, _) => hit.HeadingHits = 1, Touch);
-            Apply(page.Url, matcher.Count(page.MetaDescription), (hit, _) => hit.MetaHits = 1, Touch);
-            Apply(page.Url, matcher.Count(string.Join('\n', page.ImgAlts)), (hit, _) => hit.ImgAltHits = 1, Touch);
-            Apply(page.Url, matcher.Count(PathOf(page.Url)), (hit, _) => hit.UrlHits = 1, Touch);
-            Apply(page.Url, matcher.Count(page.VisibleText), (hit, count) => hit.BodyCount += count, Touch);
+            void Mark(IEnumerable<string> found, Action<KeywordHit> update)
+            {
+                foreach (var keyword in found)
+                    Touch(page.Url, keyword, update);
+            }
+
+            Mark(matcher.Find(page.Title), hit => hit.TitleHits = 1);
+            Mark(matcher.Find(page.H1), hit => hit.H1Hits = 1);
+            // Each heading and each image stands alone: words from two of them do not make one keyword.
+            foreach (var heading in page.Headings)
+                Mark(matcher.Find(heading), hit => hit.HeadingHits = 1);
+            Mark(matcher.Find(page.MetaDescription), hit => hit.MetaHits = 1);
+            foreach (var alt in page.ImgAlts)
+                Mark(matcher.Find(alt), hit => hit.ImgAltHits = 1);
+            Mark(matcher.Find(PathOf(page.Url)), hit => hit.UrlHits = 1);
+            foreach (var (keyword, count) in matcher.Count(page.VisibleText))
+                Touch(page.Url, keyword, hit => hit.BodyCount += count);
         }
 
+        // The same anchor text repeats on every page that shares a menu, so match each text once.
+        var byAnchor = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal);
         foreach (var link in links.Where(link => !link.External && link.AnchorText.Length > 0))
         {
-            foreach (var keyword in matcher.Count(link.AnchorText).Keys)
+            if (!byAnchor.TryGetValue(link.AnchorText, out var found))
+                byAnchor[link.AnchorText] = found = matcher.Find(link.AnchorText);
+            foreach (var keyword in found)
                 Touch(link.To, keyword, hit => hit.AnchorHits++);
         }
 
@@ -75,16 +58,6 @@ public static class KeywordAnalyzer
             hit.RecalculateScore();
 
         return hits.Values.OrderByDescending(hit => hit.Score).ThenBy(hit => hit.Keyword, StringComparer.Ordinal).ToList();
-    }
-
-    private static void Apply(
-        string url,
-        IReadOnlyDictionary<string, int> counts,
-        Action<KeywordHit, int> update,
-        Action<string, string, Action<KeywordHit>> touch)
-    {
-        foreach (var (keyword, count) in counts)
-            touch(url, keyword, hit => update(hit, count));
     }
 
     private static string PathOf(string url)
