@@ -48,7 +48,13 @@ public static class RunSnapshotStore
             .SelectMany(directory => Directory.GetDirectories(directory)
                 .Select(run => Path.Combine(run, "snapshot.json"))
                 .Where(File.Exists))
-            .OrderBy(path => path, StringComparer.Ordinal)
+            .OrderBy(path => RunStamp(path), StringComparer.Ordinal)
+            .ThenBy(path => path, StringComparer.Ordinal)
             .ToList();
+
+        // The run folder is yyyyMMdd-HHmmss. Sorting the whole path would put the host name first,
+        // so an old run under z.example would look newer than a run under a.example.
+        static string RunStamp(string snapshotPath)
+            => Path.GetFileName(Path.GetDirectoryName(snapshotPath)) ?? snapshotPath;
     }
 }

@@ -109,6 +109,10 @@ public static class GscInsights
             page.Impressions = 0;
             page.Ctr = 0;
             page.AvgPosition = 0;
+            page.CoverageState = "";
+            page.IndexVerdict = "";
+            page.GoogleCanonical = "";
+            page.LastCrawlTime = "";
         }
 
         var known = snapshot.Pages.Select(page => page.Url).ToHashSet(StringComparer.Ordinal);

@@ -26,7 +26,7 @@ This starts **Neo4j 4.4 Community** with **APOC** and **Graph Data Science (GDS)
 | Browser | http://localhost:7474 |
 | Bolt | `bolt://localhost:7687` |
 | User | `neo4j` |
-| Password | `P@ssw0rd1` |
+| Password | `password` |
 
 Wait until healthy:
 

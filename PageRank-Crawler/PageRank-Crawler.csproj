@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="PageRank-Crawler.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="AngleSharp" Version="1.11.1" />
     <PackageReference Include="EPPlus" Version="8.7.3" />
     <PackageReference Include="Google.Apis.SearchConsole.v1" Version="1.78.0.4336" />

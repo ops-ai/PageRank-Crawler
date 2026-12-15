@@ -24,37 +24,50 @@ public sealed class RawFetch
     public List<RedirectHop> Hops { get; set; } = [];
 
     public string Error { get; set; } = "";
+
+    public bool RobotsBlocked { get; set; }
 }
 
 public sealed class PageFetcher
 {
     private readonly HttpClient _http;
-    private readonly IBrowser _browser;
+    private readonly IBrowser? _browser;
     private readonly CrawlConfig _config;
     private readonly UrlNormalizer _normalizer;
+    private readonly IRobotsPolicy _robots;
     private readonly ILogger _logger;
     private readonly string? _screenshotDirectory;
 
-    public PageFetcher(HttpClient http, IBrowser browser, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, string? screenshotDirectory)
+    public PageFetcher(HttpClient http, IBrowser? browser, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, string? screenshotDirectory, IRobotsPolicy robots)
     {
         _http = http;
         _browser = browser;
         _config = config;
         _normalizer = normalizer;
+        _robots = robots;
         _logger = logger;
         _screenshotDirectory = screenshotDirectory;
+    }
+
+    /// <summary>Raw fetch only, for tests that do not launch a browser.</summary>
+    internal PageFetcher(HttpClient http, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, IRobotsPolicy robots)
+        : this(http, null, config, normalizer, logger, null, robots)
+    {
     }
 
     public async Task<IReadOnlyList<PageSnapshot>> FetchAsync(string url, int depth, CancellationToken cancellationToken)
     {
         var rawTask = FetchRawAsync(url, cancellationToken);
-        var renderedTask = RenderAsync(url, cancellationToken);
+        var renderedTask = _browser == null
+            ? Task.FromResult(new RenderedFetch { FinalUrl = url })
+            : RenderAsync(url, cancellationToken);
         await Task.WhenAll(rawTask, renderedTask).ConfigureAwait(false);
         var raw = await rawTask.ConfigureAwait(false);
         var rendered = await renderedTask.ConfigureAwait(false);
 
         var finalUrl = FirstNonEmpty(raw.FinalUrl, rendered.FinalUrl, url);
-        var status = raw.StatusCode != 0 ? raw.StatusCode : rendered.StatusCode;
+        var blocked = raw.RobotsBlocked || rendered.RobotsBlocked || !DestinationAllowed(finalUrl);
+        var status = blocked ? 0 : raw.StatusCode != 0 ? raw.StatusCode : rendered.StatusCode;
         var snapshots = new List<PageSnapshot>();
         foreach (var hop in raw.Hops)
         {
@@ -78,9 +91,9 @@ public sealed class PageFetcher
             FinalUrl = finalUrl,
             StatusCode = status,
             Depth = depth,
-            RobotsAllowed = true,
-            XRobotsTag = raw.XRobotsTag,
-            Error = JoinErrors(raw.Error, rendered.Error),
+            RobotsAllowed = !blocked,
+            XRobotsTag = blocked ? "" : raw.XRobotsTag,
+            Error = blocked ? "Blocked by robots.txt" : JoinErrors(raw.Error, rendered.Error),
             LayoutDuration = rendered.LayoutDuration,
             ScriptDuration = rendered.ScriptDuration,
             TaskDuration = rendered.TaskDuration,
@@ -89,6 +102,12 @@ public sealed class PageFetcher
             Nodes = rendered.Nodes,
             JsEventListeners = rendered.JsEventListeners
         };
+
+        if (blocked)
+        {
+            snapshots.Add(page);
+            return snapshots;
+        }
 
         ExtractedPage? rawExtract = null;
         if (raw.Body.Length > 0 && (raw.ContentType.Contains("html", StringComparison.OrdinalIgnoreCase) || raw.ContentType.Length == 0))
@@ -147,7 +166,7 @@ public sealed class PageFetcher
         return snapshots;
     }
 
-    private async Task<RawFetch> FetchRawAsync(string url, CancellationToken cancellationToken)
+    internal async Task<RawFetch> FetchRawAsync(string url, CancellationToken cancellationToken)
     {
         var result = new RawFetch { FinalUrl = url };
         var current = url;
@@ -155,6 +174,15 @@ public sealed class PageFetcher
         {
             for (var hop = 0; hop < 10; hop++)
             {
+                if (!DestinationAllowed(current))
+                {
+                    result.RobotsBlocked = true;
+                    result.FinalUrl = current;
+                    result.StatusCode = 0;
+                    result.Error = "Blocked by robots.txt";
+                    return result;
+                }
+
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
                 request.Headers.TryAddWithoutValidation("User-Agent", _config.UserAgent);
                 request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml");
@@ -200,8 +228,30 @@ public sealed class PageFetcher
         IBrowserContext? context = null;
         try
         {
-            context = await _browser.CreateBrowserContextAsync().ConfigureAwait(false);
+            var browser = _browser ?? throw new InvalidOperationException("No browser is available for a rendered fetch.");
+            context = await browser.CreateBrowserContextAsync().ConfigureAwait(false);
             var page = await context.NewPageAsync().ConfigureAwait(false);
+            await page.SetRequestInterceptionAsync(true).ConfigureAwait(false);
+            page.Request += async (_, requestEvent) =>
+            {
+                var request = requestEvent.Request;
+                try
+                {
+                    if (request.ResourceType == ResourceType.Document && !DestinationAllowed(request.Url))
+                    {
+                        rendered.RobotsBlocked = true;
+                        rendered.FinalUrl = _normalizer.Normalize(request.Url) ?? request.Url;
+                        await request.AbortAsync().ConfigureAwait(false);
+                        return;
+                    }
+
+                    await request.ContinueAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Could not continue a browser request to {Url}", request.Url);
+                }
+            };
             await page.SetUserAgentAsync(_config.UserAgent).ConfigureAwait(false);
             await page.SetViewportAsync(new ViewPortOptions
             {
@@ -319,6 +369,17 @@ public sealed class PageFetcher
         return Path.Combine(directory, $"{slug}_{hash}.png");
     }
 
+    private bool DestinationAllowed(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+
+        if (uri.Scheme is not ("http" or "https"))
+            return true;
+
+        return _robots.IsAllowed(uri);
+    }
+
     private string NormalizeOrEmpty(string href, Uri basis) => _normalizer.Normalize(href, basis) ?? "";
 
     private static bool Same(string left, string right)
@@ -343,6 +404,8 @@ public sealed class PageFetcher
         public ExtractedPage? Extracted { get; set; }
 
         public string Error { get; set; } = "";
+
+        public bool RobotsBlocked { get; set; }
 
         public double LayoutDuration { get; set; }
 

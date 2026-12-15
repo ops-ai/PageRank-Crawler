@@ -62,6 +62,53 @@ public class AnalysisTests
     }
 
     [Fact]
+    public void Click_depth_starts_at_the_page_a_redirect_lands_on()
+    {
+        var start = Page("https://example.com/", status: 301, finalUrl: "https://example.com/home");
+        var home = Page("https://example.com/home", links: [Link("https://example.com/home", "https://example.com/about", "main")]);
+        var about = Page("https://example.com/about");
+
+        var snapshot = Analyze([start, home, about], []);
+
+        Assert.Equal(0, PageOf(snapshot, "/home").ClickDepth);
+        Assert.Equal(1, PageOf(snapshot, "/about").ClickDepth);
+        Assert.Equal(-1, snapshot.Pages.Single(page => page.Url == "https://example.com/").ClickDepth);
+    }
+
+    [Fact]
+    public void A_second_search_console_import_replaces_the_first()
+    {
+        var snapshot = Analyze(
+            [Page("https://example.com/", title: "Home"), Page("https://example.com/gone", title: "Gone")],
+            []);
+        var normalizer = new Crawling.UrlNormalizer(new Uri("https://example.com/"));
+        var config = new GscConfig
+        {
+            LowImpressionThreshold = 10,
+            StrikingDistanceMinImpressions = 1000,
+            MissingKeywordMinImpressions = 1000
+        };
+
+        GscInsights.Apply(snapshot, new GscImport
+        {
+            Pages = [new GscPageMetric { Url = "https://example.com/gone", Clicks = 40, Impressions = 400 }],
+            Inspections = [new GscInspection { Url = "https://example.com/gone", CoverageState = "Submitted and indexed" }]
+        }, config, normalizer, []);
+        GscInsights.Apply(snapshot, new GscImport
+        {
+            Pages = [new GscPageMetric { Url = "https://example.com/", Clicks = 7, Impressions = 70 }]
+        }, config, normalizer, []);
+
+        var home = snapshot.Pages.Single(page => page.Url == "https://example.com/");
+        var gone = snapshot.Pages.Single(page => page.Url == "https://example.com/gone");
+        Assert.Equal(7, home.Clicks);
+        Assert.Equal(70, home.Impressions);
+        Assert.Equal(0, gone.Clicks);
+        Assert.Equal(0, gone.Impressions);
+        Assert.Equal("", gone.CoverageState);
+    }
+
+    [Fact]
     public void Keyword_matching_uses_whole_words_and_scores_title_above_body()
     {
         var hits = KeywordAnalyzer.Analyze(

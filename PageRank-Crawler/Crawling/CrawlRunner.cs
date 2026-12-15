@@ -63,7 +63,7 @@ public sealed class CrawlRunner
 
         try
         {
-            var fetcher = new PageFetcher(http, browser, _config, normalizer, _logger, screenshots);
+            var fetcher = new PageFetcher(http, browser, _config, normalizer, _logger, screenshots, robots);
             var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
                 .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, cancellationToken), cancellationToken))
                 .ToArray();

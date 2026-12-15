@@ -118,13 +118,18 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         if (!byUrl.ContainsKey(startUrl))
             return;
 
+        // The start address may only be a redirect. Depth zero is the page it lands on, which holds the links.
+        var root = Resolve(startUrl, byUrl);
+        if (!byUrl.ContainsKey(root))
+            root = startUrl;
+
         var neighbors = links.Where(link => !link.External && !link.Nofollow)
             .GroupBy(link => link.From, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Select(link => Resolve(link.To, byUrl)).ToList(), StringComparer.Ordinal);
 
         var queue = new Queue<string>();
-        byUrl[startUrl].ClickDepth = 0;
-        queue.Enqueue(startUrl);
+        byUrl[root].ClickDepth = 0;
+        queue.Enqueue(root);
         while (queue.Count > 0)
         {
             var current = queue.Dequeue();

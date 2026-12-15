@@ -15,7 +15,7 @@ public sealed class Neo4jConfig
 
     public string User { get; set; } = "neo4j";
 
-    public string Password { get; set; } = "P@ssw0rd1";
+    public string Password { get; set; } = "password";
 }
 
 public sealed class CrawlConfig
