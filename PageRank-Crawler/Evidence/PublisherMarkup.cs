@@ -198,9 +198,15 @@ internal static class PublisherMarkup
                 var r = EvidenceRecord.At("schema." + type, id, source + " " + path);
                 r.Put("type", type);
                 r.Put("path", path);
+                if (id == path && ident.ValueKind != JsonValueKind.Undefined)
+                    r.Put("unresolvedId", true);
                 r.Put("parent", parent);
                 r.Put("parentType", parentType);
                 r.Put("relation", relation);
+                if ((item.TryGetProperty("openingHoursSpecification", out _) ||
+                     item.TryGetProperty("specialOpeningHoursSpecification", out _)) &&
+                    item.TryGetProperty("address", out var address) && address.ValueKind == JsonValueKind.String)
+                    r.Put("address", address.GetString());
                 foreach (var prop in item.EnumerateObject().Take(96))
                 {
                     var key = Term(prop.Name);

@@ -107,14 +107,16 @@ internal static class StoreChecks
             if (day.HasValue)
             {
                 var page = pages.GetValueOrDefault(s.Url);
-                var publisher = PageHours(s, page, day.Value);
+                var markup = page?.Document?.Rendered?.Study;
+                var owner = HoursOwner(s, p, markup);
+                var publisher = PageHours(markup, owner, day.Value);
                 var roster = Schedule(s.Hours.On(day.Value));
                 var profile = Schedule(p?.Hours.On(day.Value));
                 var yesterday = day.Value.AddDays(-1);
                 var minute = local!.Value.Hour * 60 + local.Value.Minute;
                 var rosterOpen = OpenAt(roster, Schedule(s.Hours.On(yesterday)), minute);
                 var profileOpen = OpenAt(profile, Schedule(p?.Hours.On(yesterday)), minute);
-                var publisherOpen = OpenAt(publisher, PageHours(s, page, yesterday), minute);
+                var publisherOpen = OpenAt(publisher, PageHours(markup, owner, yesterday), minute);
                 var conflictingStates =
                     new[] { rosterOpen, profileOpen, publisherOpen }
                         .Where(state => state != "unknown")
@@ -340,14 +342,84 @@ internal static class StoreChecks
         return today == null || yesterday == null ? "unknown" : "no";
     }
 
-    private static string? PageHours(StoreInput s, SnapshotPage? page, DateOnly day)
+    private static EvidenceRecord? HoursOwner(
+        StoreInput store,
+        ProfileInput? profile,
+        List<EvidenceRecord>? markup
+    )
     {
-        var owners = OwnedEntities(s, page?.Document?.Rendered?.Study);
-        if (owners.Count != 1)
+        if (markup == null)
             return null;
-        var rows = page!.Document!.Rendered!.Study.Where(r =>
+        var identified = OwnedEntities(store, markup).DistinctBy(e => e.Subject).ToList();
+        if (identified.Count != 0 || store.EntityId != null)
+            return identified.Count == 1 ? identified[0] : null;
+
+        var street = store.Address ?? profile?.Address;
+        var phone = store.Phone ?? profile?.Phone;
+        if (string.IsNullOrWhiteSpace(street))
+            return null;
+        bool Matches(EvidenceRecord e)
+        {
+            if (
+                !e.Kind.StartsWith("schema.")
+                || !IsBusiness(e.Kind[7..])
+                || e.Subject != e.Values.GetValueOrDefault("path")
+                || e.Values.ContainsKey("unresolvedId")
+                || e.Values.ContainsKey("url")
+                || (
+                    e.Values.ContainsKey("parent")
+                    && e.Values.GetValueOrDefault("relation") is not ("@graph" or "mainEntity")
+                )
+            )
+                return false;
+
+            var name = e.Values.GetValueOrDefault("name");
+            var telephone = e.Values.GetValueOrDefault("telephone");
+            var compareName =
+                !string.IsNullOrWhiteSpace(store.Name) && !string.IsNullOrWhiteSpace(name);
+            var comparePhone =
+                !string.IsNullOrWhiteSpace(phone) && !string.IsNullOrWhiteSpace(telephone);
+            if (
+                (!compareName && !comparePhone)
+                || (compareName && !Same(name, store.Name))
+                || (comparePhone && !SamePhone(phone!, telephone!))
+            )
+                return false;
+
+            return Same(e.Values.GetValueOrDefault("address"), street)
+                || markup.Any(a =>
+                    a.Kind == "schema.PostalAddress"
+                    && a.Values.GetValueOrDefault("parent") == e.Subject
+                    && a.Values.GetValueOrDefault("relation") == "address"
+                    && Same(a.Values.GetValueOrDefault("streetAddress"), street)
+                );
+        }
+        var candidates = markup.Where(Matches).DistinctBy(e => e.Subject).Take(2).ToArray();
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
+    private static bool SamePhone(string left, string right)
+    {
+        static string Normalize(string value)
+        {
+            var digits = Digits(value);
+            return digits.Length == 11 && digits[0] == '1' ? digits[1..] : digits;
+        }
+        var number = Normalize(left);
+        return number.Length >= 7 && number == Normalize(right);
+    }
+
+    private static string? PageHours(
+        List<EvidenceRecord>? markup,
+        EvidenceRecord? owner,
+        DateOnly day
+    )
+    {
+        if (markup == null || owner == null)
+            return null;
+        var rows = markup.Where(r =>
             r.Kind == "schema.OpeningHoursSpecification"
-            && r.Values.GetValueOrDefault("parent") == owners[0].Subject
+            && r.Values.GetValueOrDefault("parent") == owner.Subject
         );
         var special = new List<string>();
         var regular = new List<string>();

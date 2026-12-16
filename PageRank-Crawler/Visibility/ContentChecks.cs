@@ -162,23 +162,33 @@ internal static class ContentChecks
                     w.Decision!
                 );
         }
-        foreach (
-            var page in run.Pages.Where(p =>
-                p.Document?.Rendered != null
-                && !plan.WatchPages.Any(w => w.Url == p.Url)
-                && p.Document.Rendered.Study.Any(e =>
+        var watchUrls = plan.WatchPages.Select(w => w.Url).ToHashSet(StringComparer.Ordinal);
+        foreach (var page in run.Pages)
+        {
+            if (watchUrls.Contains(page.Url) || page.Document?.Rendered is not { } rendered)
+                continue;
+            var observed = rendered
+                .Embedded.Where(e => e.Name == "iframe")
+                .Select(e => EmbeddedVideo(e.Value))
+                .OfType<string>()
+                .Distinct()
+                .ToList();
+            if (
+                rendered.Study.Any(e =>
                     e.Kind == "media" && e.Values.GetValueOrDefault("kind") == "video"
                 )
             )
-        )
-            report.Add(
-                14,
-                page.Url,
-                run.CrawledAt,
-                Inapplicable,
-                "rendered video element",
-                "Video observed; owner has not designated a watch-page goal."
-            );
+                observed.Add("HTML video element");
+            if (observed.Count > 0)
+                report.Add(
+                    14,
+                    page.Url,
+                    run.CrawledAt,
+                    Inapplicable,
+                    "rendered page",
+                    $"{string.Join(", ", observed)} observed; owner has not designated a watch-page goal."
+                );
+        }
         foreach (var a in plan.Aliases)
         {
             var r = renders[a.Url].FirstOrDefault(r => r.Mode == "mobile");
@@ -244,6 +254,35 @@ internal static class ContentChecks
                     $"No identifiable first-screen ad region observed in {observed.Length} render samples."
                 );
         }
+    }
+
+    private static string? EmbeddedVideo(string src)
+    {
+        if (
+            !Uri.TryCreate(src, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https")
+            || uri.UserInfo.Length != 0
+            || !uri.IsDefaultPort
+        )
+            return null;
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (
+            uri.IdnHost == "player.vimeo.com"
+            && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/video/[0-9]+$")
+        )
+            return System.Web.HttpUtility.ParseQueryString(uri.Query)["background"] is "1" or "true"
+                ? "Vimeo background video iframe"
+                : "Vimeo video iframe";
+        if (
+            uri.IdnHost
+                is "www.youtube.com"
+                    or "youtube.com"
+                    or "www.youtube-nocookie.com"
+                    or "youtube-nocookie.com"
+            && System.Text.RegularExpressions.Regex.IsMatch(path, @"^/embed/[A-Za-z0-9_-]{11}$")
+        )
+            return "YouTube video iframe";
+        return null;
     }
 
     private static void ReviewStars(
