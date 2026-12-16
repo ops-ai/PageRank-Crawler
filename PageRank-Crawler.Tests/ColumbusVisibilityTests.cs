@@ -13,6 +13,11 @@ public class ColumbusVisibilityTests
     [Theory]
     [InlineData("single", true)]
     [InlineData("flat address", true)]
+    [InlineData("two branches", false)]
+    [InlineData("unresolved sibling", false)]
+    [InlineData("plain text sibling", false)]
+    [InlineData("service availability", false)]
+    [InlineData("dated holiday schedule", true)]
     [InlineData("phone only", true)]
     [InlineData("linked address", false)]
     [InlineData("unrelated reviewed business", false)]
@@ -52,6 +57,28 @@ public class ColumbusVisibilityTests
             .AsObject();
         switch (scenario)
         {
+            case "two branches":
+            case "unresolved sibling":
+            case "plain text sibling":
+                JsonNode? sibling = scenario switch
+                {
+                    "two branches" => JsonNode.Parse(
+                        """{"@type":"PostalAddress","streetAddress":"22 Pine St"}"""
+                    ),
+                    "unresolved sibling" => JsonNode.Parse("""{"@id":"#otherBranch"}"""),
+                    _ => JsonValue.Create("22 Pine St"),
+                };
+                node["address"] = new JsonArray(node["address"]!.DeepClone(), sibling);
+                break;
+            case "service availability":
+                node["hoursAvailable"] = node["openingHoursSpecification"]!.DeepClone();
+                node.Remove("openingHoursSpecification");
+                break;
+            case "dated holiday schedule":
+                node["specialOpeningHoursSpecification"] = JsonNode.Parse(
+                    """{"@type":"OpeningHoursSpecification","validFrom":"2026-12-14","validThrough":"2026-12-14","opens":"09:00","closes":"15:00"}"""
+                );
+                break;
             case "flat address":
                 node["address"] = "10 Oak St";
                 break;
@@ -97,7 +124,9 @@ public class ColumbusVisibilityTests
         VisibilityAnalysis.Apply(run, new() { Stores = [store], Profiles = [profile] });
         var finding = Assert.Single(run.Visibility!.Findings, r => r.Check == 1);
         Assert.Contains(
-            found ? "rendered page 07:00-20:00" : "rendered page unknown",
+            scenario == "dated holiday schedule" ? "rendered page 09:00-15:00"
+                : found ? "rendered page 07:00-20:00"
+                : "rendered page unknown",
             finding.Evidence
         );
         Assert.Equal("missing input", finding.Outcome); // No independent roster schedule.

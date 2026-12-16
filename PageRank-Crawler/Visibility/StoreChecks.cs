@@ -366,6 +366,7 @@ internal static class StoreChecks
                 || e.Subject != e.Values.GetValueOrDefault("path")
                 || e.Values.ContainsKey("unresolvedId")
                 || e.Values.ContainsKey("url")
+                || e.Values.ContainsKey("multipleAddresses")
                 || (
                     e.Values.ContainsKey("parent")
                     && e.Values.GetValueOrDefault("relation") is not ("@graph" or "mainEntity")
@@ -386,13 +387,18 @@ internal static class StoreChecks
             )
                 return false;
 
-            return Same(e.Values.GetValueOrDefault("address"), street)
-                || markup.Any(a =>
-                    a.Kind == "schema.PostalAddress"
-                    && a.Values.GetValueOrDefault("parent") == e.Subject
+            var addresses = markup
+                .Where(a =>
+                    a.Values.GetValueOrDefault("parent") == e.Subject
                     && a.Values.GetValueOrDefault("relation") == "address"
-                    && Same(a.Values.GetValueOrDefault("streetAddress"), street)
-                );
+                )
+                .Take(2)
+                .ToArray();
+            if (addresses.Length == 0)
+                return Same(e.Values.GetValueOrDefault("address"), street);
+            return addresses.Length == 1
+                && addresses[0].Kind == "schema.PostalAddress"
+                && Same(addresses[0].Values.GetValueOrDefault("streetAddress"), street);
         }
         var candidates = markup.Where(Matches).DistinctBy(e => e.Subject).Take(2).ToArray();
         return candidates.Length == 1 ? candidates[0] : null;
@@ -420,6 +426,9 @@ internal static class StoreChecks
         var rows = markup.Where(r =>
             r.Kind == "schema.OpeningHoursSpecification"
             && r.Values.GetValueOrDefault("parent") == owner.Subject
+            && r.Values.GetValueOrDefault("relation")
+                is "openingHoursSpecification"
+                    or "specialOpeningHoursSpecification"
         );
         var special = new List<string>();
         var regular = new List<string>();

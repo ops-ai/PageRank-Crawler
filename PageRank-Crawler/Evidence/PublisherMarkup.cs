@@ -203,10 +203,20 @@ internal static class PublisherMarkup
                 r.Put("parent", parent);
                 r.Put("parentType", parentType);
                 r.Put("relation", relation);
-                if ((item.TryGetProperty("openingHoursSpecification", out _) ||
-                     item.TryGetProperty("specialOpeningHoursSpecification", out _)) &&
-                    item.TryGetProperty("address", out var address) && address.ValueKind == JsonValueKind.String)
-                    r.Put("address", address.GetString());
+                if (item.TryGetProperty("address", out var address))
+                {
+                    // Record multiplicity before child sampling can drop a branch address.
+                    if (address.ValueKind == JsonValueKind.Array && address.GetArrayLength() > 1)
+                        r.Put("multipleAddresses", true);
+                    else if (
+                        address.ValueKind == JsonValueKind.String
+                        && (
+                            item.TryGetProperty("openingHoursSpecification", out _)
+                            || item.TryGetProperty("specialOpeningHoursSpecification", out _)
+                        )
+                    )
+                        r.Put("address", address.GetString());
+                }
                 foreach (var prop in item.EnumerateObject().Take(96))
                 {
                     var key = Term(prop.Name);
