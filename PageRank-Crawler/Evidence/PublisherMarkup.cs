@@ -21,7 +21,7 @@ internal static class PublisherMarkup
             applicationCategory applicationSubCategory operatingSystem softwareVersion fileSize countriesSupported availableOnDevice featureList
             screenshot image genre ratingValue ratingCount reviewCount reviewBody releaseNotes downloadUrl installUrl publisher target urlTemplate
             inAppPurchase value currency shippingDestination applicableCountry returnFees shippingRate freeShippingThreshold monetaryAmount eligibleRegion
-            offers vendor seller applicationSuite isAccessibleForFree potentialAction mainEntityOfPage width height keywords
+            itemReviewed offers vendor seller applicationSuite isAccessibleForFree potentialAction mainEntityOfPage width height keywords
             """
         ).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
         StringComparer.OrdinalIgnoreCase

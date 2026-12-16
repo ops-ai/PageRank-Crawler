@@ -32,6 +32,7 @@ public sealed class SnapshotLink
 
 public sealed class PageSnapshot
 {
+    public List<Visibility.VisibilityRender> VisibilityRenders { get; set; } = [];
     public List<Evidence.EvidenceRecord> Study { get; set; } = [];
 
     public RobotsDecision? RobotsDecision { get; set; }
@@ -260,6 +261,7 @@ public sealed class GscSummary
 
 public sealed class SnapshotPage
 {
+    public List<Visibility.VisibilityRender> VisibilityRenders { get; set; } = [];
     public List<Evidence.EvidenceRecord> Study { get; set; } = [];
 
     public PageDiagnostics? Diagnostics { get; set; }
@@ -380,6 +382,7 @@ public sealed class SnapshotPage
 
 public sealed class RunSnapshot
 {
+    public Visibility.VisibilityReport? Visibility { get; set; }
     public Imports.ImportEvidence? OptionalImports { get; set; }
     public string? PhaseTwoVersion { get; set; }
     public Evidence.PhaseTwoOptions? PhaseTwoOptions { get; set; }

@@ -1,0 +1,295 @@
+using PageRank_Crawler.Models;
+using static PageRank_Crawler.Visibility.VisibilityReport;
+
+namespace PageRank_Crawler.Visibility;
+
+internal static class ContentChecks
+{
+    internal static void Apply(
+        VisibilityReport report,
+        VisibilityInputs plan,
+        RunSnapshot run,
+        Dictionary<string, SnapshotPage> pages
+    )
+    {
+        var renders = run.Pages.SelectMany(p => p.VisibilityRenders).ToLookup(r => r.RequestUrl);
+        foreach (var s in plan.Stores)
+        {
+            var mobile = renders[s.Url]
+                .FirstOrDefault(r => r.Mode == "mobile" && r.FinalUrl == s.Url);
+            var desktop = renders[s.Url]
+                .FirstOrDefault(r => r.Mode == "desktop" && r.FinalUrl == s.Url);
+            void Add(int id, string outcome, string evidence) =>
+                report.Add(
+                    id,
+                    s.Url,
+                    mobile?.At ?? run.CrawledAt,
+                    outcome,
+                    $"{plan.Source} @ {plan.ObservedAt:O}; rendered DOM",
+                    evidence
+                );
+            var facts = new[] { s.Address, s.HoursText }
+                .OfType<string>()
+                .Concat(s.Services)
+                .Distinct()
+                .ToList();
+            if (mobile == null || desktop == null || facts.Count == 0)
+                Add(
+                    11,
+                    Missing,
+                    "Expected store facts and successful mobile and desktop renders of the same URL required."
+                );
+            else
+            {
+                var absent = facts
+                    .Where(f => desktop.DomFacts.Contains(f) && !mobile.DomFacts.Contains(f))
+                    .ToArray();
+                var unseen = facts
+                    .Where(f => !desktop.DomFacts.Contains(f) && !mobile.DomFacts.Contains(f))
+                    .ToArray();
+                Add(
+                    11,
+                    absent.Length > 0 && mobile.DomComplete ? Discrepancy
+                        : unseen.Length > 0 || !mobile.DomComplete || !desktop.DomComplete ? Missing
+                        : Context,
+                    $"Mobile {mobile.Status} {mobile.Width}x{mobile.Height} @ {mobile.At:O}; desktop {desktop.Status} {desktop.Width}x{desktop.Height} @ {desktop.At:O}; desktop-only [{string.Join("; ", absent)}]; present in mobile DOM [{string.Join("; ", facts.Intersect(mobile.DomFacts))}]; unobserved on both [{string.Join("; ", unseen)}]. No interaction."
+                );
+            }
+            if (s.Campaigns.Count == 0)
+                Add(
+                    9,
+                    Inapplicable,
+                    "No freshness-sensitive promotion or holiday-hours fact designated for this store."
+                );
+            foreach (var c in s.Campaigns)
+            {
+                if (mobile == null || s.TimeZone == null)
+                {
+                    Add(9, Missing, "Successful mobile render and store time zone required.");
+                    continue;
+                }
+                var day = DateOnly.FromDateTime(
+                    TimeZoneInfo
+                        .ConvertTime(mobile.At, TimeZoneInfo.FindSystemTimeZoneById(s.TimeZone))
+                        .DateTime
+                );
+                bool present = mobile.VisibleFacts.Contains(c.Literal);
+                Add(
+                    9,
+                    c.ValidThrough < day && present ? Discrepancy
+                        : !present && !mobile.VisibleComplete ? Missing
+                        : Context,
+                    $"{c.Kind}; approved through {c.ValidThrough:yyyy-MM-dd}; observed local date {day:yyyy-MM-dd}; visible literal [{c.Literal}] observed={present}."
+                );
+            }
+            ReviewStars(report, s, pages.GetValueOrDefault(s.Url), run, plan);
+        }
+        var outgoing = run
+            .Links.Where(l =>
+                !l.External
+                && !l.Nofollow
+                && pages.TryGetValue(l.From, out var p)
+                && p.StatusCode is >= 200 and < 300
+            )
+            .ToLookup(l => l.From, l => l.To);
+        foreach (var f in plan.Finders)
+        {
+            var reachable = new HashSet<string> { f.Url };
+            var pending = new Queue<string>();
+            pending.Enqueue(f.Url);
+            while (pending.TryDequeue(out var u))
+                foreach (var target in outgoing[u])
+                    if (reachable.Add(target))
+                        pending.Enqueue(target);
+            var baseline = renders[f.Url].FirstOrDefault(r => r.Mode == "mobile");
+            foreach (var variant in f.Variants)
+            {
+                var url = plan.Stores.First(s => s.StoreId == variant.StoreId).Url;
+                var other = renders[f.Url]
+                    .FirstOrDefault(r => r.Mode == "locale:" + variant.Language);
+                bool adequate =
+                    baseline?.GeoPermission == "denied"
+                    && other?.GeoPermission == "denied"
+                    && baseline.LinksComplete
+                    && other.LinksComplete
+                    && other
+                        .AcceptLanguage?.Split(',')[0]
+                        .Trim()
+                        .Equals(variant.Language, StringComparison.OrdinalIgnoreCase) == true;
+                bool gap =
+                    adequate
+                    && !baseline!.LinkedTargets.Contains(url)
+                    && other!.LinkedTargets.Contains(url)
+                    && !reachable.Contains(url);
+                report.Add(
+                    12,
+                    f.Url,
+                    other?.At ?? run.CrawledAt,
+                    !adequate ? Missing
+                        : gap ? Discrepancy
+                        : Context,
+                    "fresh browser contexts; no geolocation grant; sampled crawl graph",
+                    $"Store {variant.StoreId} ({url}); GET {f.Url}; default [{baseline?.AcceptLanguage ?? "header unreported"}] => {baseline?.FinalUrl} @ {baseline?.At:O}, permission {baseline?.GeoPermission}, linked={baseline?.LinkedTargets.Contains(url)}; "
+                        + $"requested {variant.Language}, observed [{other?.AcceptLanguage}] => {other?.FinalUrl}, permission {other?.GeoPermission}, linked={other?.LinkedTargets.Contains(url)}; observed default crawl path={reachable.Contains(url)}."
+                );
+            }
+        }
+        foreach (var w in plan.WatchPages)
+        {
+            var r = renders[w.Url].FirstOrDefault(r => r.Mode == "mobile" && r.FinalUrl == w.Url);
+            var confirmed =
+                !string.IsNullOrWhiteSpace(w.Decision)
+                && !string.IsNullOrWhiteSpace(w.DecisionSource)
+                && w.DecisionAt != null;
+            report.Add(
+                14,
+                w.Url,
+                r?.At ?? run.CrawledAt,
+                r == null ? Missing
+                    : !r.PlayerFound || !r.PlayerVisible || r.PlayerState == "media error"
+                        ? Discrepancy
+                    : Context,
+                "owner watch-page goal; mobile render",
+                $"Intended primary player {w.PlayerUrl}; present={r?.PlayerFound}; visible={r?.PlayerVisible}; top={r?.PlayerTop} CSS px, size={r?.PlayerWidth}x{r?.PlayerHeight}, viewport={r?.Width}x{r?.Height}; {r?.PlayerState}."
+            );
+            if (confirmed)
+                report.Add(
+                    14,
+                    w.Url,
+                    w.DecisionAt!.Value,
+                    Confirmed,
+                    w.DecisionSource!,
+                    w.Decision!
+                );
+        }
+        foreach (
+            var page in run.Pages.Where(p =>
+                p.Document?.Rendered != null
+                && !plan.WatchPages.Any(w => w.Url == p.Url)
+                && p.Document.Rendered.Study.Any(e =>
+                    e.Kind == "media" && e.Values.GetValueOrDefault("kind") == "video"
+                )
+            )
+        )
+            report.Add(
+                14,
+                page.Url,
+                run.CrawledAt,
+                Inapplicable,
+                "rendered video element",
+                "Video observed; owner has not designated a watch-page goal."
+            );
+        foreach (var a in plan.Aliases)
+        {
+            var r = renders[a.Url].FirstOrDefault(r => r.Mode == "mobile");
+            report.Add(
+                17,
+                a.Url,
+                r?.At ?? run.CrawledAt,
+                r == null ? Missing
+                    : r.FinalUrl != a.ExpectedUrl && r.ParkingMarker != null ? Discrepancy
+                    : Context,
+                "approved brand destination; browser navigation",
+                $"Expected {a.ExpectedUrl}; observed {r?.FinalUrl} (HTTP {r?.Status}); parking text [{r?.ParkingMarker}]."
+            );
+        }
+        foreach (
+            var r in run
+                .Pages.SelectMany(p => p.VisibilityRenders)
+                .Where(r => r.Mode == "mobile" && r.Ads.Count > 0)
+                .DistinctBy(r =>
+                    (r.FinalUrl, r.Width, r.Height, string.Join(",", r.Ads), r.ContentTop)
+                )
+        )
+        {
+            var positions = string.Join(
+                "; ",
+                r.Ads.Select(a =>
+                    $"{a.Tag} {a.Position} at ({a.X:0},{a.Y:0}) {a.Width:0}x{a.Height:0}"
+                )
+            );
+            report.Add(
+                18,
+                r.FinalUrl,
+                r.At,
+                Context,
+                "fixed mobile viewport; rendered ad regions",
+                $"Viewport {r.Width}x{r.Height} CSS px; identified first-screen ads [{positions}]; first substantive content top={r.ContentTop} CSS px; layout sample complete={r.LayoutComplete}; screenshot={r.Screenshot ?? "unavailable"}; fixed/sticky regions overlap the phase 2 overlay observation."
+            );
+        }
+        if (!report.Findings.Any(f => f.Check == 18) && renders.Any())
+        {
+            var observed = renders.SelectMany(g => g).Where(r => r.Mode == "mobile").ToArray();
+            if (observed.Length > 0)
+                report.Add(
+                    18,
+                    run.Host,
+                    run.CrawledAt,
+                    observed.Any(r => !r.LayoutComplete) ? Missing : Context,
+                    "mobile viewport samples",
+                    $"No identifiable first-screen ad region observed in {observed.Length} render samples."
+                );
+        }
+    }
+
+    private static void ReviewStars(
+        VisibilityReport report,
+        StoreInput store,
+        SnapshotPage? page,
+        RunSnapshot run,
+        VisibilityInputs plan
+    )
+    {
+        var rows = page
+            ?.Document?.Rendered?.Study?.Where(r => r.Kind.StartsWith("schema."))
+            .ToList();
+        var representation = "rendered schema graph";
+        if (rows?.Count is null or 0)
+        {
+            rows = page
+                ?.Document?.Raw?.Study.Where(r => r.Source is "raw microdata" or "raw RDFa")
+                .ToList();
+            representation = "publisher microdata/RDFa in the HTTP response";
+        }
+        var owners = StoreChecks.OwnedEntities(store, rows);
+        bool Related(string value, string owner) =>
+            value == owner
+            || Uri.TryCreate(new Uri(store.Url), value, out var u) && u.AbsoluteUri == owner;
+        var hits = rows
+            ?.Where(r => r.Kind is "schema.Review" or "schema.AggregateRating")
+            .Where(r =>
+            {
+                if (r.Values.GetValueOrDefault("itemReviewed") is { } id)
+                    return owners.Any(o => Related(id, o.Subject));
+                var reviewed = rows.Where(e =>
+                        e.Values.GetValueOrDefault("parent") == r.Subject
+                        && e.Values.GetValueOrDefault("relation") == "itemReviewed"
+                    )
+                    .ToList();
+                if (reviewed.Count > 0)
+                    return reviewed.Any(e => owners.Any(o => o.Subject == e.Subject));
+                return owners.Any(o =>
+                    r.Values.GetValueOrDefault("parent") == o.Subject
+                    && r.Values.GetValueOrDefault("relation") is "review" or "aggregateRating"
+                );
+            })
+            .ToArray();
+        var outcome =
+            store.ExpectsStars == false ? Inapplicable
+            : store.ExpectsStars == null
+            || store.ControlsReviews == null
+            || rows == null
+            || owners.Count == 0
+                ? Missing
+            : hits?.Length > 0 && store.ControlsReviews == true ? Discrepancy
+            : Context;
+        report.Add(
+            13,
+            store.Url,
+            page?.Http?.StartedAt ?? run.CrawledAt,
+            outcome,
+            plan.Source + "; " + representation,
+            $"Expected organic stars={store.ExpectsStars}; controls reviews={store.ControlsReviews}; owned entities [{string.Join(", ", owners.Select(o => o.Subject))}]; associated review markup [{string.Join(", ", hits?.Select(r => r.Subject) ?? [])}]."
+        );
+    }
+}

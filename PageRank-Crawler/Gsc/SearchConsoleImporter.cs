@@ -9,7 +9,7 @@ namespace PageRank_Crawler.Gsc;
 
 public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
 {
-    public async Task<GscImport> ImportAsync(IReadOnlyList<string> inspectionCandidates, CancellationToken cancellationToken)
+    public async Task<GscImport> ImportAsync(IReadOnlyList<string> inspectionCandidates, CancellationToken cancellationToken, bool includeVisibility = false)
     {
         if (string.IsNullOrWhiteSpace(config.SiteUrl) || string.IsNullOrWhiteSpace(config.CredentialsPath))
             throw new InvalidOperationException("Set Gsc:SiteUrl and Gsc:CredentialsPath in appsettings.json, appsettings.local.json, or PAGERANK_Gsc__SiteUrl and PAGERANK_Gsc__CredentialsPath.");
@@ -25,10 +25,10 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
             ApplicationName = "PageRank-Crawler"
         });
 
-        return await ImportFromServiceAsync(service, inspectionCandidates, cancellationToken).ConfigureAwait(false);
+        return await ImportFromServiceAsync(service, inspectionCandidates, cancellationToken, includeVisibility).ConfigureAwait(false);
     }
 
-    internal async Task<GscImport> ImportFromServiceAsync(SearchConsoleService service, IReadOnlyList<string> inspectionCandidates, CancellationToken cancellationToken)
+    internal async Task<GscImport> ImportFromServiceAsync(SearchConsoleService service, IReadOnlyList<string> inspectionCandidates, CancellationToken cancellationToken, bool includeVisibility = false)
     {
         var end = DateTime.UtcNow.Date.AddDays(-2);
         var start = end.AddDays(-Math.Max(1, config.LookbackDays));
@@ -41,6 +41,21 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
             Queries = await QueryQueriesAsync(service, start, end, cancellationToken).ConfigureAwait(false)
         };
 
+        if (includeVisibility)
+        {
+            var days = (end - start).Days + 1;
+            foreach (var first in new[] { start.AddDays(-days), start })
+            {
+                var last = first.AddDays(days - 1);
+                var sample = await QueryAsync(service, first, last, ["page", "query", "device", "country"], cancellationToken);
+                foreach (var row in sample.Where(r => r.Keys?.Count == 4))
+                {
+                    import.VisibilitySlices.Add(new(row.Keys[0], row.Keys[1], row.Keys[2], row.Keys[3],
+                        DateOnly.FromDateTime(first), DateOnly.FromDateTime(last),
+                        row.Clicks ?? 0, row.Impressions ?? 0, import.Source));
+                }
+            }
+        }
         foreach (var dimension in new[] { "date", "country", "device" })
         {
             var rows = await QueryAsync(service, start, end, ["page", dimension], cancellationToken).ConfigureAwait(false);

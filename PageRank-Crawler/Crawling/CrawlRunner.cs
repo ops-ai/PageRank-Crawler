@@ -72,6 +72,8 @@ public sealed class CrawlRunner
 
         var frontier = new Frontier(_config.MaxPages, _config.MaxDepth, _config.MaxPerPattern);
         Enqueue(frontier, normalizer, include, exclude, startUrl, 0);
+        foreach (var target in _config.Visibility.Targets().Distinct())
+            Enqueue(frontier, normalizer, include, exclude, target, 0);
         foreach (var url in sitemapSet)
             Enqueue(frontier, normalizer, include, exclude, url, 0);
 

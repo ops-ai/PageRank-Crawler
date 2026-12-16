@@ -36,6 +36,7 @@ public sealed class GscInspection
 
 public sealed class GscImport
 {
+    public List<Visibility.SearchSlice> VisibilitySlices { get; set; } = [];
     public List<SearchBreakdown> Breakdowns { get; set; } = [];
 
     public List<GscPageMetric> Pages { get; set; } = [];

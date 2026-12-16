@@ -1,0 +1,386 @@
+using System.Globalization;
+using PageRank_Crawler.Evidence;
+using PageRank_Crawler.Models;
+using static PageRank_Crawler.Visibility.VisibilityReport;
+
+namespace PageRank_Crawler.Visibility;
+
+internal static class StoreChecks
+{
+    internal static List<EvidenceRecord> OwnedEntities(StoreInput s, List<EvidenceRecord>? rows)
+    {
+        if (rows == null)
+            return [];
+        return rows.Where(e =>
+                e.Kind.StartsWith("schema.")
+                && IsBusiness(e.Kind[7..])
+                && (
+                    s.EntityId != null
+                        ? (
+                            e.Subject == s.EntityId
+                            || Uri.TryCreate(new Uri(s.Url), e.Subject, out var entityUri)
+                                && entityUri.AbsoluteUri == s.EntityId
+                        )
+                        : e.Values.GetValueOrDefault("url") == s.Url
+                            && Same(e.Values.GetValueOrDefault("name"), s.Name)
+                )
+            )
+            .ToList();
+    }
+
+    private static bool IsBusiness(string type) =>
+        type
+            is "LocalBusiness"
+                or "Organization"
+                or "AutomotiveBusiness"
+                or "AutoWash"
+                or "CarWash"
+                or "Store"
+                or "Restaurant"
+                or "ProfessionalService";
+
+    internal static bool Same(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a)
+        && !string.IsNullOrWhiteSpace(b)
+        && string.Join(' ', a.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Equals(
+                string.Join(' ', b.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)),
+                StringComparison.OrdinalIgnoreCase
+            );
+
+    internal static void Apply(
+        VisibilityReport report,
+        VisibilityInputs plan,
+        RunSnapshot run,
+        Dictionary<string, SnapshotPage> pages
+    )
+    {
+        var at = plan.SearchAt ?? run.CrawledAt;
+        var joined = new List<(StoreInput Store, ProfileInput Profile)>();
+        foreach (var s in plan.Stores)
+        {
+            var matches = plan
+                .Profiles.Where(p =>
+                    p.StoreId == s.StoreId && p.ProfileId == s.ProfileId && p.At <= at
+                )
+                .OrderByDescending(p => p.At)
+                .ToArray();
+            var p = matches.FirstOrDefault();
+            var subject = $"{s.StoreId} | {s.ProfileId ?? "profile unassigned"} | {s.Url}";
+            var source = plan.Source + " @ " + plan.ObservedAt?.ToString("O");
+            void Add(int id, string outcome, string detail) =>
+                report.Add(
+                    id,
+                    subject,
+                    p?.At ?? run.CrawledAt,
+                    outcome,
+                    p == null ? source : source + "; " + p.Source + " @ " + p.At.ToString("O"),
+                    detail
+                );
+            var restrictions = plan
+                .Notices.Where(n =>
+                    n.Kind == "review restriction" && n.Subject == s.ProfileId && Active(n, at)
+                )
+                .ToList();
+            if (restrictions.Count == 0)
+                Add(
+                    6,
+                    Missing,
+                    "No dated owner notice or explicit public warning covering the requested time."
+                );
+            foreach (var n in restrictions)
+                report.Add(
+                    6,
+                    subject,
+                    n.At,
+                    Confirmed,
+                    n.Source,
+                    $"{n.Detail}; effective {n.Start:O} through {n.End:O}."
+                );
+            if (p == null)
+            {
+                foreach (var id in new[] { 1, 2, 3, 4, 5 })
+                    Add(
+                        id,
+                        Missing,
+                        "No dated profile observation matching both stable IDs at the requested time."
+                    );
+                continue;
+            }
+            joined.Add((s, p));
+            var local =
+                s.TimeZone == null
+                    ? (DateTimeOffset?)null
+                    : TimeZoneInfo.ConvertTime(at, TimeZoneInfo.FindSystemTimeZoneById(s.TimeZone));
+            var day = local.HasValue
+                ? (DateOnly?)DateOnly.FromDateTime(local.Value.DateTime)
+                : null;
+            if (day.HasValue)
+            {
+                var page = pages.GetValueOrDefault(s.Url);
+                var publisher = PageHours(s, page, day.Value);
+                var roster = Schedule(s.Hours.On(day.Value));
+                var profile = Schedule(p.Hours.On(day.Value));
+                var values = new[] { roster, profile, publisher }
+                    .OfType<string>()
+                    .Distinct()
+                    .ToArray();
+                Add(
+                    1,
+                    values.Length > 1 ? Discrepancy
+                        : roster == null || profile == null || publisher == null ? Missing
+                        : Context,
+                    $"{local:O} ({s.TimeZone}); roster {roster ?? "unknown"}; profile {profile ?? "unknown"}; rendered page {publisher ?? "unknown"}; roster open at time: {OpenAt(s.Hours, local!.Value)}; profile open at time: {OpenAt(p.Hours, local.Value)}."
+                );
+            }
+            else
+                Add(1, Missing, "Store time zone unavailable.");
+            bool planned = day.HasValue && (s.ClosedFrom.HasValue || s.ReopensOn.HasValue);
+            bool? expected = planned
+                ? (
+                    !s.ClosedFrom.HasValue && day < s.ReopensOn
+                        ? null
+                        : !(
+                            s.ClosedFrom.HasValue
+                            && day >= s.ClosedFrom
+                            && (!s.ReopensOn.HasValue || day < s.ReopensOn)
+                        )
+                )
+                : s.ExpectedOpen;
+            if (day == null && (s.ClosedFrom != null || s.ReopensOn != null))
+                expected = null;
+            if (local.HasValue)
+            {
+                var observedDay = DateOnly.FromDateTime(
+                    TimeZoneInfo
+                        .ConvertTime(p.At, TimeZoneInfo.FindSystemTimeZoneById(s.TimeZone!))
+                        .DateTime
+                );
+                if (new[] { s.ClosedFrom, s.ReopensOn }.Any(d => d > observedDay && d <= day))
+                    expected = null;
+            }
+            var status = p.Status?.ToLowerInvariant();
+            Add(
+                2,
+                status is not ("open" or "temporarily closed") || expected == null
+                    ? Missing
+                    : (expected.Value == (status == "open") ? Context : Discrepancy),
+                $"Profile status {status ?? "unknown"}; expected open {expected?.ToString() ?? "unknown"}; closure {s.ClosedFrom} to reopening {s.ReopensOn}; local date {day} ({s.TimeZone}); broad local queries."
+            );
+            var peers = plan
+                .Stores.Where(other =>
+                    other.StoreId != s.StoreId
+                    && (
+                        Same(other.Address, s.Address)
+                        || Same(other.Name, s.Name)
+                        || other.Url == p.LandingUrl
+                    )
+                )
+                .Select(o => o.StoreId)
+                .Take(12)
+                .ToArray();
+            Add(
+                3,
+                status == "duplicate" ? Confirmed
+                    : status == null && peers.Length == 0 ? Missing
+                    : Context,
+                $"Profile status {status ?? "unknown"}; duplicate of {p.DuplicateOf ?? "unspecified"}; roster address {s.Address}; profile address {p.Address}; profile URL {p.LandingUrl}; similar store IDs [{string.Join(", ", peers)}]."
+            );
+            var differences = new List<string>();
+            var unknown = new List<string>();
+            foreach (
+                var (field, actual, wanted) in new[]
+                {
+                    ("address", p.Address, s.Address),
+                    ("category", p.Category, s.Category),
+                    ("phone", p.Phone, s.Phone),
+                    (
+                        "hours",
+                        day.HasValue ? Schedule(p.Hours.On(day.Value)) : null,
+                        day.HasValue ? Schedule(s.Hours.On(day.Value)) : null
+                    ),
+                }
+            )
+            {
+                if (
+                    actual == null
+                    && p.FieldsComplete
+                    && (
+                        field != "hours"
+                        || day.HasValue && p.Hours.Weekly.Count == 0 && p.Hours.Special.Count == 0
+                    )
+                )
+                    differences.Add(field + ": missing in profile");
+                else if (actual == null || wanted == null)
+                    unknown.Add(field);
+                else if (
+                    !(field == "phone" ? Digits(actual) == Digits(wanted) : Same(actual, wanted))
+                )
+                    differences.Add($"{field}: profile [{actual}], roster [{wanted}]");
+            }
+            Add(
+                4,
+                differences.Count > 0 ? Discrepancy
+                    : unknown.Count > 0 ? Missing
+                    : Context,
+                $"Compared address, category, phone and hours. Differences [{string.Join("; ", differences)}]; unavailable [{string.Join(", ", unknown)}]."
+            );
+            var prior = matches
+                .Skip(1)
+                .FirstOrDefault(o =>
+                    o.ReviewCoverage == p.ReviewCoverage
+                    && o.Source == p.Source
+                    && p.ReviewCoverage != null
+                );
+            Add(
+                5,
+                p.ReviewCount == null && p.Rating == null ? Missing : Context,
+                $"Coverage {p.ReviewCoverage ?? "unknown"}; count {p.ReviewCount}; rating {p.Rating}; "
+                    + (
+                        prior == null
+                            ? "no comparable prior observation"
+                            : $"prior {prior.At:O}, count {prior.ReviewCount}, rating {prior.Rating}; count change {p.ReviewCount - prior.ReviewCount}, rating change {p.Rating - prior.Rating}"
+                    )
+            );
+        }
+        foreach (var n in plan.Notices.Where(n => n.Kind == "account suspension" && Active(n, at)))
+        {
+            var members = joined
+                .Where(j => j.Profile.AccountId == n.Subject)
+                .Select(j =>
+                    $"{j.Store.StoreId}/{j.Profile.ProfileId} ({j.Profile.Source} @ {j.Profile.At:O})"
+                )
+                .ToArray();
+            report.Add(
+                7,
+                n.Subject,
+                n.At,
+                Confirmed,
+                n.Source,
+                $"{n.Detail}; effective {n.Start:O} through {n.End:O}; matched store/profile IDs [{string.Join(", ", members)}]."
+            );
+        }
+    }
+
+    private static bool Active(NoticeInput n, DateTimeOffset at) =>
+        n.At <= at && n.Start <= at && (n.End == null || n.End >= at);
+
+    private static string Digits(string s) => string.Concat(s.Where(char.IsAsciiDigit));
+
+    internal static string? Schedule(string? hours)
+    {
+        if (string.IsNullOrWhiteSpace(hours))
+            return null;
+        if (hours.Trim().Equals("closed", StringComparison.OrdinalIgnoreCase))
+            return "closed";
+        var intervals = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var piece in hours.Split(','))
+        {
+            var times = piece.Trim().Split('-');
+            if (
+                times.Length != 2
+                || Minutes(times[0]) is not { } a
+                || Minutes(times[1]) is not { } b
+                || a >= 1440
+                || a == b
+            )
+                return null;
+            intervals.Add($"{a / 60:00}:{a % 60:00}-{b / 60:00}:{b % 60:00}");
+        }
+        return string.Join(",", intervals);
+    }
+
+    private static int? Minutes(string s) =>
+        s.Trim() == "24:00" ? 1440
+        : TimeOnly.TryParseExact(
+            s.Trim(),
+            ["H:mm", "HH:mm", "HH:mm:ss"],
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var t
+        )
+        && t.Second == 0
+            ? t.Hour * 60 + t.Minute
+        : null;
+
+    private static string OpenAt(HoursInput h, DateTimeOffset local)
+    {
+        var day = DateOnly.FromDateTime(local.DateTime);
+        var minute = local.Hour * 60 + local.Minute;
+        var today = Schedule(h.On(day));
+        var yesterday = Schedule(h.On(day.AddDays(-1)));
+        bool Open(string? value, bool prior) =>
+            value != null
+            && value != "closed"
+            && value
+                .Split(',')
+                .Any(interval =>
+                {
+                    var split = interval.Split('-');
+                    int start = Minutes(split[0])!.Value,
+                        end = Minutes(split[1])!.Value;
+                    return prior
+                        ? end < start && minute < end
+                        : minute >= start && (end < start || minute < end);
+                });
+        if (Open(today, false) || Open(yesterday, true))
+            return "yes";
+        return today == null || yesterday == null ? "unknown" : "no";
+    }
+
+    private static string? PageHours(StoreInput s, SnapshotPage? page, DateOnly day)
+    {
+        var owners = OwnedEntities(s, page?.Document?.Rendered?.Study);
+        if (owners.Count != 1)
+            return null;
+        var rows = page!.Document!.Rendered!.Study.Where(r =>
+            r.Kind == "schema.OpeningHoursSpecification"
+            && r.Values.GetValueOrDefault("parent") == owners[0].Subject
+        );
+        var special = new List<string>();
+        var regular = new List<string>();
+        foreach (var r in rows)
+        {
+            var v = r.Values;
+            bool holiday = v.GetValueOrDefault("relation") == "specialOpeningHoursSpecification";
+            DateOnly? from = Parse("validFrom"),
+                through = Parse("validThrough");
+            DateOnly? Parse(string k) =>
+                DateOnly.TryParseExact(
+                    v.GetValueOrDefault(k),
+                    "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var d
+                )
+                    ? d
+                    : null;
+            if (
+                v.ContainsKey("validFrom") && from == null
+                || v.ContainsKey("validThrough") && through == null
+                || holiday && from == null && through == null
+                || day < from
+                || day > through
+            )
+                continue;
+            var days = v.GetValueOrDefault("dayOfWeek")
+                ?.Split(" | ")
+                .Select(x => x.Split('/').Last())
+                .ToArray();
+            if (
+                days != null
+                    && !days.Contains(day.DayOfWeek.ToString(), StringComparer.OrdinalIgnoreCase)
+                || days == null && !holiday
+            )
+                continue;
+            var opens = v.GetValueOrDefault("opens");
+            var closes = v.GetValueOrDefault("closes");
+            var value =
+                opens == "00:00" && closes == "00:00" ? "closed" : Schedule(opens + "-" + closes);
+            if (value == null)
+                return null;
+            (holiday ? special : regular).Add(value);
+        }
+        return Schedule(string.Join(",", special.Count > 0 ? special : regular));
+    }
+}

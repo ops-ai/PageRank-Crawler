@@ -259,12 +259,27 @@ public sealed class PageFetcher
                 page.Document.NewRenderedTokenFraction = after.Count > 0 ? (double)added / after.Count : null;
             }
         }
+        var requestPage = snapshots.FirstOrDefault(s => s.Url == url) ?? page;
+        if (rendered.Visibility != null)
+            requestPage.VisibilityRenders.Add(rendered.Visibility);
         snapshots.Add(page);
         if (_browser != null && url == snapshots.First().Url && rendered.StatusCode > 0)
         {
-            var desktop = _config.CompareDesktopNavigation
+            var desktop = _config.CompareDesktopNavigation || _config.Visibility.Stores.Any(s => s.Url == url)
                 ? await RenderAsync(url, cancellationToken, desktop: true).ConfigureAwait(false)
                 : null;
+            if (desktop?.Visibility != null)
+                requestPage.VisibilityRenders.Add(desktop.Visibility);
+            var finder = _config.Visibility.Finders.FirstOrDefault(f => f.Url == url);
+            if (finder != null)
+            {
+                foreach (var language in finder.Variants.Select(v => v.Language).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var variant = await RenderAsync(url, cancellationToken, locale: language);
+                    if (variant.Visibility != null)
+                        requestPage.VisibilityRenders.Add(variant.Visibility);
+                }
+            }
             if (desktop?.DesktopViewport is { } desktopViewport)
                 snapshots.First().Study.Add(desktopViewport);
             snapshots.First().Navigation = new(
@@ -407,7 +422,7 @@ public sealed class PageFetcher
         }
     }
 
-    private async Task<RenderedFetch> RenderAsync(string url, CancellationToken cancellationToken, bool desktop = false)
+    private async Task<RenderedFetch> RenderAsync(string url, CancellationToken cancellationToken, bool desktop = false, string? locale = null)
     {
         var rendered = new RenderedFetch { FinalUrl = url };
         IBrowserContext? context = null;
@@ -486,6 +501,10 @@ public sealed class PageFetcher
                     }
                 }
             };
+            if (_config.Visibility.Finders.Any(f => f.Url == url))
+                await context.OverridePermissionsAsync(new Uri(url).GetLeftPart(UriPartial.Authority),[]);
+            if (locale != null)
+                await page.SetExtraHttpHeadersAsync(new Dictionary<string, string> { ["Accept-Language"] = locale });
             await page.SetUserAgentAsync(desktop ? _config.DesktopUserAgent : _config.UserAgent).ConfigureAwait(false);
             await page.SetViewportAsync(new ViewPortOptions
             {
@@ -525,6 +544,24 @@ public sealed class PageFetcher
                 rendered.FinalUrl = _normalizer.Normalize(page.Url) ?? page.Url;
             }
 
+            if (rendered.StatusCode is >= 200 and < 300 && !rendered.RobotsBlocked &&
+                (!desktop || _config.Visibility.Stores.Any(s => s.Url == url)))
+            {
+                var language = response?.Request.Headers.FirstOrDefault(pair =>
+                    pair.Key.Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)).Value;
+                var mode = desktop ? "desktop" : locale == null ? "mobile" : "locale:" + locale;
+                try
+                {
+                    rendered.Visibility = await Visibility.BrowserProbe.Capture(
+                        page, _config.Visibility, url, mode, rendered.StatusCode, language);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    _logger.LogDebug(ex, "Visibility observations unavailable for {Url}", url);
+                }
+            }
+            if (locale != null)
+                return rendered;
             if (desktop)
             {
                 if (rendered.StatusCode is >= 200 and < 300)
@@ -640,7 +677,10 @@ public sealed class PageFetcher
                 try
                 {
                     Directory.CreateDirectory(_screenshotDirectory);
-                    await page.ScreenshotAsync(ScreenshotFile(_screenshotDirectory, url)).ConfigureAwait(false);
+                    var path = ScreenshotFile(_screenshotDirectory, url);
+                    await page.ScreenshotAsync(path).ConfigureAwait(false);
+                    if (rendered.Visibility != null)
+                        rendered.Visibility.Screenshot = Path.Combine("screens", Path.GetFileName(path));
                 }
                 catch (Exception ex)
                 {
@@ -718,6 +758,7 @@ public sealed class PageFetcher
         public string FinalUrl { get; set; } = "";
 
         public Evidence.EvidenceRecord? DesktopViewport { get; set; }
+        public Visibility.VisibilityRender? Visibility { get; set; }
         public ExtractedPage? Extracted { get; set; }
 
         public string Error { get; set; } = "";
