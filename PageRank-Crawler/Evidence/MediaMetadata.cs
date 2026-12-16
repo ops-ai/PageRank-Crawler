@@ -10,17 +10,17 @@ internal static class MediaMetadata
     // Different camera families use different maker-note names. Keep the actual directory/tag in Source.
     private static readonly Dictionary<string, string> Exif = Aliases(
         """
-        aperture=FNumber|Aperture Value author=Artist author2=XP Author brightness=Brightness Value cameraMaker=Make cameraModel=Model
+        aperture=FNumber|Aperture Value author=Artist author2=Windows XP Author brightness=Brightness Value cameraMaker=Make cameraModel=Model
         captureTime=Date/Time Original|DateTimeOriginal colorSpace=Color Space continousDriveMode=Continuous Drive Mode|Drive Mode
         copyright=Copyright description=Image Description digitalZoomRatio=Digital Zoom Ratio exposureBias=Exposure Bias Value
         exposureProgram=Exposure Program exposureTime=Exposure Time flashUsed=Flash focalLength=Focal Length
         focalLength35mm=Focal Length 35|35mm Film Equiv Focal Length|Focal Length 35mm Equiv focalPlaneResUnit=Focal Plane Resolution Unit
         focalPlaneXres=Focal Plane X Resolution focalPlaneYres=Focal Plane Y Resolution focusMode=Focus Mode
         imageHeight=Exif Image Height|Image Height imageWidth=Exif Image Width|Image Width iso=ISO Speed Ratings|ISO Equivalent|ISO Speed
-        keywords=XP Keywords lensId=Lens ID lensMaker=Lens Make lightSource=Light Source
-        longFocal=Long Focal Length maxApertureAtLongFocal=Max Aperture At Max Focal maxApertureAtShortFocal=Max Aperture At Min Focal
+        keywords=Windows XP Keywords lensId=Lens ID lensMaker=Lens Make lightSource=Light Source
+        longFocal=Long Focal Length maxApertureAtLongFocal=Max Aperture At Max Focal|Maximum Aperture at Maximum Focal Length maxApertureAtShortFocal=Max Aperture At Min Focal|Maximum Aperture at Minimum Focal Length
         meteringMode=Metering Mode modificationTime=Date/Time|ModifyDate orientation=Orientation shortFocal=Short Focal Length
-        software=Software subject=XP Subject subjectDistance=Subject Distance title=XP Title xResolution=X Resolution yResolution=Y Resolution
+        software=Software subject=Windows XP Subject subjectDistance=Subject Distance title=Windows XP Title xResolution=X Resolution yResolution=Y Resolution
         """
     );
     private static readonly Dictionary<string, string> Iptc = Aliases(
@@ -84,7 +84,7 @@ internal static class MediaMetadata
                     gifMs += delay * 10d;
                 if (
                     dir.Name.StartsWith("Exif", StringComparison.OrdinalIgnoreCase)
-                    || dir.Name.Contains("Makernote", StringComparison.OrdinalIgnoreCase)
+                    || dir.GetType().Namespace == "MetadataExtractor.Formats.Exif.Makernotes"
                 )
                 {
                     if (Exif.TryGetValue(key, out var name))

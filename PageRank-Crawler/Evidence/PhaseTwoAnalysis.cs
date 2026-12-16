@@ -78,15 +78,21 @@ internal static class PhaseTwoAnalysis
                 b.Put("title", page.Title);
                 b.Put(
                     "engine",
-                    rows.FirstOrDefault(r => r.Kind == "viewport")
-                        ?.Values.GetValueOrDefault("browser")
+                    rows.FirstOrDefault(r => r.Kind == "render" && r.Values.ContainsKey("engine"))
+                        ?.Values.GetValueOrDefault("engine")
                 );
                 b.Put("exceptions", rows.Count(r => r.Kind == "exception"));
                 b.Put(
                     "failedRequests",
                     requests.Count(r => r.Values.GetValueOrDefault("state") == "failed")
                 );
-                b.Put("renderObservedAt", run.CrawledAt);
+                b.Put(
+                    "renderObservedAtUsec",
+                    rows.FirstOrDefault(r =>
+                            r.Kind == "render" && r.Values.ContainsKey("observedAtUsec")
+                        )
+                        ?.Values.GetValueOrDefault("observedAtUsec")
+                );
                 b.Put(
                     "signature",
                     page.Study.FirstOrDefault(r => r.Kind == "fingerprint")
@@ -231,6 +237,23 @@ internal static class PhaseTwoAnalysis
             }
             foreach (var media in rows.Where(r => r.Kind is "media" or "image"))
             {
+                if (media.Kind == "media" && media.Values.GetValueOrDefault("kind") != "video")
+                    continue;
+                if (media.Kind == "media")
+                {
+                    var video = EvidenceRecord.At("video", media.Subject, media.Source);
+                    video.Put("url", media.Subject);
+                    video.Put("lang", media.Values.GetValueOrDefault("lang"));
+                    if (
+                        double.TryParse(
+                            media.Values.GetValueOrDefault("durationSec"),
+                            CultureInfo.InvariantCulture,
+                            out var seconds
+                        )
+                    )
+                        video.Put("durationMs", seconds * 1000);
+                    page.Study.Add(video);
+                }
                 media.Put("url", media.Subject);
                 if (
                     media.Kind == "media"
@@ -459,7 +482,15 @@ internal static class PhaseTwoAnalysis
             if (a != null && b != null)
                 r.Put("crossDomain", a != b);
             if (page.Http?.ResponseHeaders.TryGetValue("Last-Modified", out var mod) == true)
-                r.Put("lastModified", mod.FirstOrDefault());
+                if (
+                    DateTimeOffset.TryParse(
+                        mod.FirstOrDefault(),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.AssumeUniversal,
+                        out var modified
+                    )
+                )
+                    r.Put("lastModifiedMs", modified.ToUnixTimeMilliseconds());
             if (pages.TryGetValue(target, out var dest) && dest.StatusCode != 0)
             {
                 r.Put("targetStatus", dest.StatusCode);

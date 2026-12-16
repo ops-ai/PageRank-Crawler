@@ -24,7 +24,11 @@ public class EndToEndCrawlTests
             CaptureNodeCreationStacks = true,
             CaptureAssetMetadata = true,
             CaptureRuntimeMessages = true,
-            CrawlTrapThreshold = 25
+            UserAgent = CrawlConfig.DefaultUserAgent.Replace(
+                "Chrome/131.0.6778.139",
+                "Chrome/1.0.0.123"
+            ),
+            CrawlTrapThreshold = 25,
         };
         var runner = new CrawlRunner(configuration, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
@@ -35,6 +39,22 @@ public class EndToEndCrawlTests
         Assert.NotNull(root.Document?.Rendered);
         Assert.NotNull(root.Document?.Raw);
         var phaseTwo = root.Document.Rendered.Study;
+        var actualEngine = Assert
+            .Single(phaseTwo,r => r.Kind == "render" && r.Values.ContainsKey("engine"))
+            .Values["engine"];
+        Assert.Contains("Chrome/", actualEngine);
+        Assert.DoesNotContain("1.0.0.123", actualEngine);
+        Assert.Contains(
+            root.Study,
+            r => r.Kind == "browser" && r.Values.GetValueOrDefault("engine") == actualEngine
+        );
+        Assert.Contains(
+            phaseTwo,
+            r =>
+                r.Kind == "viewport"
+                && r.Values.GetValueOrDefault("maxOverlayFraction") == "1"
+                && r.Values.ContainsKey("overlayCapped")
+        );
         Assert.Contains(phaseTwo, r => r.Kind == "style" && r.Values.ContainsKey("fontSize"));
         Assert.Contains(phaseTwo, r => r.Kind == "color" && r.Values.ContainsKey("alpha"));
         Assert.Contains(phaseTwo, r => r.Kind == "timing" && r.Values.ContainsKey("nodeIds"));
@@ -270,23 +290,30 @@ public class EndToEndCrawlTests
                         Html(response, Page("Store", "Store", "<p>This store page is only served at the address that ends in a slash, and the other form redirects to it.</p>"));
                         return;
                     default:
-                        Html(response, Page("Home", "Home", """
-                            <p>Welcome.</p>
-                            <div role="navigation">Fixture landmark</div><iframe src="/frame-one"></iframe>
-                            <img width="10" height="10" src="/sign.svg" alt="Fixture sign">
-                            <a href="/other-old">Other redirect</a><a href="/target#:~:text=fixture">Fixture fragment</a>
-                            <nav>
-                              <a href="/old">Old</a>
-                              <a href="/canonical-page">Canonical</a>
-                              <a href="/noindex">Hidden</a>
-                              <a href="/secret">Secret</a>
-                              <a href="/js-page">JS</a>
-                              <a href="/dup-a">Dup A</a>
-                              <a href="/dup-b">Dup B</a>
-                              <a href="/about">About</a>
-                              <a href="/store">Store</a>
-                            </nav>
-                            """));
+                        Html(
+                            response,
+                            Page(
+                                "Home",
+                                "Home",
+                                """
+                                <p>Welcome.</p><div style="position:fixed;inset:0;pointer-events:none"></div>
+                                <div role="navigation">Fixture landmark</div><iframe src="/frame-one"></iframe>
+                                <img width="10" height="10" src="/sign.svg" alt="Fixture sign">
+                                <a href="/other-old">Other redirect</a><a href="/target#:~:text=fixture">Fixture fragment</a>
+                                <nav>
+                                  <a href="/old">Old</a>
+                                  <a href="/canonical-page">Canonical</a>
+                                  <a href="/noindex">Hidden</a>
+                                  <a href="/secret">Secret</a>
+                                  <a href="/js-page">JS</a>
+                                  <a href="/dup-a">Dup A</a>
+                                  <a href="/dup-b">Dup B</a>
+                                  <a href="/about">About</a>
+                                  <a href="/store">Store</a>
+                                </nav>
+                                """
+                            )
+                        );
                         return;
                 }
             }

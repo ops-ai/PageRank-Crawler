@@ -148,6 +148,22 @@ internal static class PublisherAnalysis
             {
                 var r = Row("geo");
                 r.Put("locationName", parent?.Values.GetValueOrDefault("name") ?? Get("name"));
+                var local =
+                    parent != null
+                    && Get("relation") == "geo"
+                    && (
+                        Businesses.Contains(parent.Kind[7..])
+                        || (
+                            parent.Kind == "schema.Place"
+                            && owner != null
+                            && (
+                                parent.Subject == page.Url
+                                || parent.Values.GetValueOrDefault("url") == page.Url
+                            )
+                        )
+                    )
+                        ? Row("locationGeo")
+                        : null;
                 Coordinate("latitude", "lat", 90);
                 Coordinate("longitude", "lng", 180);
                 void Coordinate(string key, string prefix, int limit)
@@ -163,6 +179,14 @@ internal static class PublisherAnalysis
                         && n <= limit
                     )
                     {
+                        local?.Put(
+                            prefix + "E6",
+                            decimal.Round(n * 1000000, 0, MidpointRounding.AwayFromZero)
+                        );
+                        local?.Put(
+                            prefix + "E7",
+                            decimal.Round(n * 10000000, 0, MidpointRounding.AwayFromZero)
+                        );
                         r.Put(key, n);
                         r.Put(
                             prefix + "E6",
@@ -310,16 +334,52 @@ internal static class PublisherAnalysis
                     }
                 }
             }
+            if (type == "Product")
+            {
+                var imageRefs = children[e.Subject]
+                    .Where(c =>
+                        c.Kind == "schema.ImageObject"
+                        && c.Values.GetValueOrDefault("relation") == "image"
+                    )
+                    .Select(c =>
+                        c.Values.GetValueOrDefault("contentUrl")
+                        ?? c.Values.GetValueOrDefault("url")
+                    )
+                    .Concat(
+                        (Get("image") ?? "").Split(" | ", StringSplitOptions.RemoveEmptyEntries)
+                    );
+                foreach (var href in imageRefs.OfType<string>().Distinct())
+                {
+                    if (
+                        !Uri.TryCreate(
+                            Uri.TryCreate(doc.BaseUri, UriKind.Absolute, out var basis)
+                                ? basis
+                                : new Uri(page.Url),
+                            href,
+                            out var image
+                        )
+                    )
+                        continue;
+                    var asset = (
+                        page.Document?.Rendered ?? page.Document?.Raw
+                    )?.Study.FirstOrDefault(a =>
+                        a.Kind == "asset"
+                        && a.Subject == image.AbsoluteUri
+                        && a.Values.GetValueOrDefault("state") == "complete"
+                    );
+                    if (asset == null)
+                        continue;
+                    var dims = EvidenceRecord.At("productImage", asset.Subject, asset.Source);
+                    dims.Put("product", e.Subject);
+                    dims.Put("width", asset.Values.GetValueOrDefault("width"));
+                    dims.Put("height", asset.Values.GetValueOrDefault("height"));
+                    page.Study.Add(dims);
+                }
+            }
             if (type == "ImageObject")
             {
                 var r = Row("rights");
                 Rights(r, e);
-                if (parent?.Kind == "schema.Product")
-                {
-                    var dims = Row("productImage");
-                    dims.Put("width", Get("width"));
-                    dims.Put("height", Get("height"));
-                }
             }
             if (
                 type == "ListItem"
@@ -547,6 +607,10 @@ internal static class PublisherAnalysis
         catch (NumberParseException) { }
     }
 
+    internal static bool Article(string type) =>
+        type.EndsWith("Article", StringComparison.Ordinal)
+        || type is "BlogPosting" or "LiveBlogPosting" or "Report";
+
     internal static void Date(
         SnapshotPage page,
         string subject,
@@ -618,10 +682,10 @@ internal static class PublisherAnalysis
             r.Put("utcOffset", m.Groups[8].Value);
             r.Put("timeZoneOffsetSeconds", instant.Offset.TotalSeconds);
             r.Put("instant", instant.ToUnixTimeSeconds());
-            if (field is "datePublished" or "article:published_time")
+            if (field == "article:published_time" || field == "datePublished" && Article(type))
                 r.Put("bylineInstant", instant.ToUnixTimeSeconds());
         }
-        if (field is "datePublished" or "article:published_time")
+        if (field == "article:published_time" || field == "datePublished" && Article(type))
             r.Put("bylineDate", value);
         if (type.EndsWith("Event") && field == "startDate")
             r.Put("eventDate", value);

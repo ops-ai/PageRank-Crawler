@@ -38,8 +38,50 @@ internal static class AssetCollector
                     : []
             )
             .ToArray();
+        var basis = Uri.TryCreate(doc.BaseUri, UriKind.Absolute, out var docBase) ? docBase : page;
+        IEnumerable<Reference> VideoReferences()
+        {
+            foreach (
+                var video in existing.Where(r =>
+                    r.Kind == "schema.VideoObject" && r.Values.ContainsKey("contentUrl")
+                )
+            )
+            {
+                var url = video.Values["contentUrl"];
+                if (
+                    video.Values.GetValueOrDefault("relation")
+                    is not ("trailer" or "videoPreview" or "preview")
+                )
+                {
+                    yield return new(url, "media");
+                    continue;
+                }
+                var original = existing.FirstOrDefault(r =>
+                    r.Kind == "schema.VideoObject"
+                    && r.Subject == video.Values.GetValueOrDefault("parent")
+                    && r.Source.Split(' ')[0] == video.Source.Split(' ')[0]
+                );
+                if (
+                    original?.Values.GetValueOrDefault("contentUrl") is { } primary
+                    && Uri.TryCreate(basis, primary, out var origin)
+                    && origin.Scheme is ("http" or "https")
+                    && Uri.TryCreate(basis, url, out var candidate)
+                    && origin != candidate
+                )
+                    yield return new(url, "preview", origin.AbsoluteUri);
+            }
+        }
         var refs = existing
-            .Where(r => r.Kind == "track")
+            .Where(r =>
+                r.Kind == "track"
+                && r.Values.GetValueOrDefault("kind") is ("captions" or "subtitles")
+                && r.Values.GetValueOrDefault("mediaKind") == "video"
+                && existing.Any(m =>
+                    m.Kind == "media"
+                    && m.Values.GetValueOrDefault("kind") == "video"
+                    && m.Subject == r.Values.GetValueOrDefault("media")
+                )
+            )
             .Select(r => new Reference(
                 r.Subject,
                 "track",
@@ -63,20 +105,14 @@ internal static class AssetCollector
                     .Where(r => r.Kind == "media" && r.Values.ContainsKey("poster"))
                     .Select(r => new Reference(r.Values["poster"], "thumbnail", r.Subject))
             )
+            .Concat(VideoReferences())
             .Concat(
                 existing
-                    .Where(r =>
-                        r.Kind == "schema.VideoObject" && r.Values.ContainsKey("contentUrl")
+                    .Where(r => r.Kind == "schema.Product" && r.Values.ContainsKey("image"))
+                    .SelectMany(r =>
+                        r.Values["image"].Split(" | ", StringSplitOptions.RemoveEmptyEntries)
                     )
-                    .Select(r => new Reference(
-                        r.Values["contentUrl"],
-                        r.Values.GetValueOrDefault("relation")
-                            is "trailer"
-                                or "preview"
-                                or "videoPreview"
-                            ? "preview"
-                            : "media"
-                    ))
+                    .Select(u => new Reference(u, "image"))
             )
             .Concat(
                 existing
@@ -97,7 +133,7 @@ internal static class AssetCollector
         foreach (var reference in refs)
         {
             if (
-                !Uri.TryCreate(page, reference.Url, out var url)
+                !Uri.TryCreate(basis, reference.Url, out var url)
                 || url.UserInfo.Length != 0
                 || url.GetLeftPart(UriPartial.Authority) != page.GetLeftPart(UriPartial.Authority)
                 || !robots.IsAllowed(url)
@@ -116,13 +152,21 @@ internal static class AssetCollector
             doc.Study.Add(a);
             try
             {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var timeout = http.Timeout;
+                deadline.CancelAfter(
+                    timeout > TimeSpan.Zero && timeout < TimeSpan.FromSeconds(15)
+                        ? timeout
+                        : TimeSpan.FromSeconds(15)
+                );
+                var readToken = deadline.Token;
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
                 req.Headers.AcceptEncoding.ParseAdd("identity");
                 using var resp = await http.SendAsync(
                     req,
                     HttpCompletionOption.ResponseHeadersRead,
-                    token
+                    readToken
                 );
                 a.Put("status", (int)resp.StatusCode);
                 a.Put("mime", resp.Content.Headers.ContentType?.MediaType);
@@ -137,13 +181,13 @@ internal static class AssetCollector
                     continue;
                 }
                 using var b = new MemoryStream();
-                await using var input = await resp.Content.ReadAsStreamAsync(token);
+                await using var input = await resp.Content.ReadAsStreamAsync(readToken);
                 var buf = new byte[16384];
                 while (b.Length <= Limit)
                 {
                     var n = await input.ReadAsync(
                         buf.AsMemory(0, (int)Math.Min(buf.Length, Limit + 1 - b.Length)),
-                        token
+                        readToken
                     );
                     if (n == 0)
                         break;
@@ -170,13 +214,22 @@ internal static class AssetCollector
                 {
                     var streams = await MediaStreams.ProbeAsync(bytes, url.AbsoluteUri, token);
                     doc.Study.AddRange(streams);
-                    if (reference.Kind == "preview")
+                    if (
+                        reference.Kind == "preview"
+                        && bytes.Length > 0
+                        && (
+                            a.Values.GetValueOrDefault("mime")
+                                ?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true
+                            || streams.Any(s => s.Values.GetValueOrDefault("kind") == "video")
+                        )
+                    )
                     {
                         var preview = EvidenceRecord.At(
                             "preview",
                             url.AbsoluteUri,
                             "publisher-declared preview asset"
                         );
+                        preview.Put("original", reference.Original);
                         preview.Put("mime", a.Values.GetValueOrDefault("mime"));
                         preview.Put("bytes", bytes.Length);
                         var video = streams.FirstOrDefault(r =>
@@ -206,7 +259,7 @@ internal static class AssetCollector
                     );
                     var originalUrl =
                         reference.Original != null
-                        && Uri.TryCreate(page, reference.Original, out var resolved)
+                        && Uri.TryCreate(basis, reference.Original, out var resolved)
                             ? resolved.AbsoluteUri
                             : null;
                     t.Put("original", originalUrl);
@@ -222,6 +275,10 @@ internal static class AssetCollector
                     t.Put("originalWidth", original?.Values.GetValueOrDefault("width"));
                     doc.Study.Add(t);
                 }
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                a.Put("state", "timeout");
             }
             catch (Exception ex)
                 when (!token.IsCancellationRequested && ex is not OutOfMemoryException)

@@ -577,6 +577,18 @@ public sealed class PageFetcher
                         page.Url,
                         "mobile navigation to extraction"
                     );
+                    timing.Put(
+                        "observedAtUsec",
+                        (DateTimeOffset.UtcNow.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10
+                    );
+                    try
+                    {
+                        timing.Put("engine", await browser.GetVersionAsync().ConfigureAwait(false));
+                    }
+                    catch (PuppeteerException ex)
+                    {
+                        _logger.LogDebug(ex, "Browser version unavailable");
+                    }
                     timing.Put("wallMs", renderClock.Elapsed.TotalMilliseconds);
                     document.Study.Add(timing);
                     var scripts = await page.EvaluateFunctionAsync<string[]>(

@@ -12,7 +12,6 @@ const source = 'rendered DOM';
 const viewport = {width:innerWidth,height:innerHeight};
 const nav = performance.getEntriesByType('navigation')[0];
 const paints = performance.getEntriesByType('paint');
-const version = navigator.userAgent.match(/(?:HeadlessChrome|Chrome)\/[\d.]+/)?.[0];
 const docEl = document.documentElement;
 const overlap = rect => Math.max(0,Math.min(innerWidth,rect.right)-Math.max(0,rect.left)) *
   Math.max(0,Math.min(innerHeight,rect.bottom)-Math.max(0,rect.top));
@@ -54,7 +53,6 @@ for (const [index, el] of sampled.entries()) {
     bottom:rect.bottom,left:rect.left,width:rect.width,height:rect.height});
   for(const key of ['rel','role','lang','dir','alt','type','src','href']) if(el.hasAttribute(key))
     add('attribute',node,source,{name:key,value:el.getAttribute(key)});
-  if(shown && ['fixed','sticky'].includes(style.position)) overlay=Math.max(overlay,overlap(rect));
   if(el.localName==='img' && el.currentSrc) {
     const image={width:el.naturalWidth||null,height:el.naturalHeight||null,external:new URL(el.currentSrc,document.baseURI).origin!==location.origin};
     if(inspectPixels && el.complete && el.naturalWidth>0 && new URL(el.currentSrc,document.baseURI).origin===location.origin) {
@@ -76,14 +74,22 @@ for (const [index, el] of sampled.entries()) {
     add('image',el.currentSrc,'browser intrinsic pixels; 9x8 sRGB sample',image);
   }
 }
+const overlayCandidates = document.body?.getElementsByTagName('*') ?? [];
+const overlaySample = Math.min(overlayCandidates.length, 256);
+for (let i=0; i<overlaySample; i++) {
+  const el=overlayCandidates[i];
+  if (['fixed','sticky'].includes(getComputedStyle(el).position) &&
+      el.checkVisibility({visibilityProperty:true,opacityProperty:true}))
+    overlay=Math.max(overlay,overlap(el.getBoundingClientRect()));
+}
 const flash=Array.from(document.querySelectorAll('object[type="application/x-shockwave-flash"],embed[type="application/x-shockwave-flash"]')).slice(0,32);
 add('viewport',location.href,source,{...viewport,contentWidth:docEl.scrollWidth,contentHeight:docEl.scrollHeight,
-  scrollX,scrollY,frameName:window.name||null,viewport:innerWidth+'x'+innerHeight,browser:version,
+  scrollX,scrollY,frameName:window.name||null,viewport:innerWidth+'x'+innerHeight,overlaySample,overlayCapped:overlayCandidates.length>overlaySample,
   direction:getComputedStyle(docEl).direction,declaredDir:docEl.dir,overflowPx:Math.max(0,docEl.scrollWidth-innerWidth),
   maxOverlayFraction:vpArea?overlay/vpArea:null,flashFraction:vpArea?Math.min(1,flash.reduce((a,e)=>a+overlap(e.getBoundingClientRect()),0)/vpArea):null,
   sampleNodes:sampled.length,partialUrl:location.href,title:document.title,initialUrl:nav?.name});
 if(nav) add('render',location.href,'Navigation/Paint Timing ms',{documentBuildMs:nav.domInteractive-nav.responseEnd,
-  loadMs:nav.loadEventEnd>0?nav.loadEventEnd:null,firstPaintMs:paints.find(p=>p.name==='first-paint')?.startTime,engine:version});
+  loadMs:nav.loadEventEnd>0?nav.loadEventEnd:null,firstPaintMs:paints.find(p=>p.name==='first-paint')?.startTime});
 for(const r of [nav,...performance.getEntriesByType('resource').slice(0,64)].filter(Boolean)){
   const detail=r.responseStart>0;
   const delta=(a,b)=>detail && a>0 && b>=a?b-a:null;
@@ -99,5 +105,5 @@ for (const el of Array.from(document.querySelectorAll('video,audio')).slice(0,12
   if(!media) continue;
   add('media',media,'HTMLMediaElement',{kind:el.localName,durationSec:Number.isFinite(el.duration)?el.duration:null,width:el.videoWidth||null,
     height:el.videoHeight||null,poster:el.poster||null,lang:el.lang||null});
-  for(const t of Array.from(el.querySelectorAll('track[src]')).slice(0,8)) add('track',t.src,source,{media,kind:t.kind,language:t.srclang});
+  for(const t of Array.from(el.querySelectorAll('track[src]')).slice(0,8)) add('track',t.src,source,{media,mediaKind:el.localName,kind:t.kind,language:t.srclang});
 }

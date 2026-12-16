@@ -93,7 +93,9 @@ internal static class PhaseTwoHistory
                                 )
                         ),
                     doc.ImageOccurrences.Select(i => i.Url).Distinct().ToArray(),
-                    doc.Study.Where(r => r.Kind == "media")
+                    doc.Study.Where(r =>
+                            r.Kind == "media" && r.Values.GetValueOrDefault("kind") == "video"
+                        )
                         .Select(r => r.Subject)
                         .Distinct()
                         .ToArray(),
@@ -154,6 +156,7 @@ internal static class PhaseTwoHistory
             page.Study.Add(r);
             r.Put("url", url);
             r.Put("observedAt", now.Time);
+            r.Put("observedAtUsec", (now.Time.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10);
             r.Put("firstSeen", first);
             r.Put("hostFirstSeen", hostFirst);
             if (hostFirst.HasValue)
@@ -162,7 +165,13 @@ internal static class PhaseTwoHistory
             r.Put("externalLinks", now.External.Values.Sum());
             r.Put("bodyHash", now.Rendered ?? now.Raw);
             if (now.Rendered != null)
-                r.Put("renderObservedAt", now.Time);
+                r.Put(
+                    "renderObservedAtUsec",
+                    page.Study.FirstOrDefault(o =>
+                            o.Kind == "browser" && o.Values.ContainsKey("renderObservedAtUsec")
+                        )
+                        ?.Values.GetValueOrDefault("renderObservedAtUsec")
+                );
             r.Put("observedFetchGaps", gaps.GetValueOrDefault(url));
             r.Put("comparableSamples", eligible.Length);
             if (page.Http?.ResponseHeaders.TryGetValue("Last-Modified", out var mod) == true)
@@ -265,6 +274,7 @@ internal static class PhaseTwoHistory
                 var h = EvidenceRecord.At("imageHistory", img, "image occurrence on page");
                 var seen = eligible.Where(s => s.Images.Contains(img)).ToArray();
                 h.Put("firstSeen", seen[0].Time);
+                h.Put("firstSeenSec", seen[0].Time.ToUnixTimeSeconds());
                 h.Put("lastSeen", seen[^1].Time);
                 var sha = doc
                     .Study.FirstOrDefault(v => v.Kind == "asset" && v.Subject == img)
@@ -276,13 +286,19 @@ internal static class PhaseTwoHistory
             foreach (var v in now.Videos)
             {
                 var h = EvidenceRecord.At("mediaHistory", v, "media occurrence on page");
-                h.Put("firstSeen", eligible.First(s => s.Videos.Contains(v)).Time);
+                h.Put(
+                    "firstSeenSec",
+                    eligible.First(s => s.Videos.Contains(v)).Time.ToUnixTimeSeconds()
+                );
                 page.Study.Add(h);
             }
             foreach (var key in now.Alternates)
             {
                 var h = EvidenceRecord.At("alternateHistory", key, "declared hreflang");
-                h.Put("firstSeen", eligible.First(s => s.Alternates.Contains(key)).Time);
+                h.Put(
+                    "firstSeenMs",
+                    eligible.First(s => s.Alternates.Contains(key)).Time.ToUnixTimeMilliseconds()
+                );
                 if (
                     page.Study.Any(a =>
                         a.Kind == "alternate"
@@ -294,7 +310,7 @@ internal static class PhaseTwoHistory
                         && status is >= 200 and < 300
                     )
                 )
-                    h.Put("lastVerified", now.Time);
+                    h.Put("lastVerifiedMs", now.Time.ToUnixTimeMilliseconds());
                 page.Study.Add(h);
             }
             foreach (var shingle in now.Shingles)
@@ -312,7 +328,11 @@ internal static class PhaseTwoHistory
                 )
                 .ToArray();
             bylines.AddRange(dates);
-            if (doc.Study.Any(d => d.Kind.EndsWith("Article", StringComparison.Ordinal)))
+            if (
+                doc.Study.Any(d =>
+                    d.Kind.StartsWith("schema.") && PublisherAnalysis.Article(d.Kind[7..])
+                )
+            )
                 articles.Add(dates.Length > 0 ? dates.Max() : null);
         }
         var site = EvidenceRecord.At(
@@ -320,15 +340,15 @@ internal static class PhaseTwoHistory
             current.Host,
             "successful current pages and retained history"
         );
-        site.Put("observedAt", current.CrawledAt);
+        site.Put("observedAtSec", current.CrawledAt.ToUnixTimeSeconds());
         site.Put("urlCount", firstSeen.Count);
         site.Put("articleCount", articles.Count);
         site.Put("inspectedRuns", snapshots);
         site.Put("excludedRuns", skipped);
         if (bylines.Count > 0)
-            site.Put("latestByline", bylines.Max());
+            site.Put("latestBylineSec", bylines.Max().ToUnixTimeSeconds());
         if (firstSeen.Count > 0)
-            site.Put("latestFirstSeen", firstSeen.Max());
+            site.Put("latestFirstSeenSec", firstSeen.Max().ToUnixTimeSeconds());
         current.Study.Add(site);
         Buckets(firstSeen, "urlBucketCount");
         Buckets(articles.OfType<DateTimeOffset>(), "articleBucketCount");
