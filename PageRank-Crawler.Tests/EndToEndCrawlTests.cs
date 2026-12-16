@@ -12,7 +12,7 @@ public class EndToEndCrawlTests
     public async Task Crawls_a_fixture_site_the_way_googlebot_would()
     {
         await using var site = new FixtureSite();
-        var runner = new CrawlRunner(new CrawlConfig
+        var configuration = new CrawlConfig
         {
             Concurrency = 2,
             MaxPages = 50,
@@ -20,14 +20,40 @@ public class EndToEndCrawlTests
             MaxPerPattern = 50,
             NavigationTimeoutMs = 15000,
             TakeScreenshots = false,
+            CompareDesktopNavigation = true,
             CrawlTrapThreshold = 25
-        }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        };
+        var runner = new CrawlRunner(configuration, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
         var crawl = await runner.RunAsync(site.BaseUri, Path.Combine(Path.GetTempPath(), "pagerank-e2e-" + Guid.NewGuid().ToString("N")), CancellationToken.None);
-        var snapshot = new CrawlAnalyzer(new CrawlConfig()).Analyze(crawl, ["fixture topic"]);
+        var snapshot = new CrawlAnalyzer(configuration).Analyze(crawl, ["fixture topic"]);
+
+        var root = snapshot.Pages.Single(p => p.Url == site.BaseUri.AbsoluteUri);
+        Assert.NotNull(root.Document?.Rendered);
+        Assert.NotNull(root.Document?.Raw);
+        Assert.True(root.Document.Rendered.Anchors.Any(a => a.TextByteOffset.HasValue && a.TextByteLength > 0));
+        Assert.Contains(root.Diagnostics!.Fragments, f => f.Start == "fixture" && f.Matches > 0);
+        Assert.Contains(root.Document.Rendered.ImageOccurrences, i => i.Alt == "Fixture sign" && i.Visible == true);
+        Assert.Contains(root.Diagnostics.ImageDirectives, d => d.Name == "noindex" && d.SubjectUrl!.EndsWith("/sign.svg"));
+        Assert.Equal("en", root.Document.Rendered.Language);
+        Assert.NotNull(root.Http?.BodySha256);
+        Assert.Contains(root.Diagnostics.Terms, t => t.Frequency > 0 && t.DocumentFrequency >= 1 && t.Idf >= 1);
+        Assert.Contains(root.Diagnostics.IndexableEdges, e => e.Share > 0 && e.Share <= 1);
+        Assert.True(snapshot.Pages.Single(p => p.Url.EndsWith("/js-page")).Document!.NewRenderedTokens > 0);
+        var old = snapshot.Pages.Single(p => p.Url.EndsWith("/old"));
+        Assert.Equal(new Uri(site.BaseUri, "old").AbsoluteUri, old.Navigation?.Desktop);
+        Assert.Equal(new Uri(site.BaseUri, "target").AbsoluteUri, old.Navigation?.Mobile);
+        Assert.Equal(2, old.Diagnostics!.Measures["distinctDesktopUrlsAtMobileDestination"]);
+        var metrics = snapshot.Pages.SelectMany(p => p.Diagnostics!.Measures.Keys).ToHashSet();
+        var required = PageRank_Crawler.Reporting.MappingCatalog.Rows.SelectMany(r => r.SnapshotEvidence.Split(" | "))
+            .Where(path => path.StartsWith("Pages.Diagnostics.Measures.")).Select(path => path.Split('.')[^1]).ToHashSet();
+        Assert.Equal(["minDomainHomeOutdegree", "sameDomainIncomingOccurrences"], required.Except(metrics).Order(StringComparer.Ordinal)); // The fixture host is an IP address.
 
         var secret = snapshot.Pages.Single(page => page.Url.EndsWith("/secret", StringComparison.Ordinal));
         Assert.False(secret.RobotsAllowed);
+        Assert.Null(secret.Http);
+        Assert.Null(secret.Document);
+        Assert.DoesNotContain("bodyTokens", secret.Diagnostics!.Measures.Keys);
         Assert.Equal(0, secret.StatusCode);
 
         Assert.Equal("noindex", snapshot.Pages.Single(page => page.Url.EndsWith("/noindex")).IndexableReason);
@@ -115,7 +141,20 @@ public class EndToEndCrawlTests
                             </urlset>
                             """, "application/xml");
                         return;
+                    case "/sign.svg":
+                        response.Headers["X-Robots-Tag"] = "googlebot-image: noindex";
+                        Text(response, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'></svg>", "image/svg+xml");
+                        return;
+                    case "/other-old":
+                        if (context.Request.UserAgent?.Contains("Mobile") == true) Redirect(response, $"{BaseUri}target");
+                        else Html(response, Page("Desktop landing", "Desktop landing", ""));
+                        return;
                     case "/old":
+                        if (context.Request.UserAgent?.Contains("Mobile") == false)
+                        {
+                            Html(response, Page("Desktop old", "Desktop old", ""));
+                            return;
+                        }
                         Redirect(response, $"{BaseUri}mid");
                         return;
                     case "/mid":
@@ -164,6 +203,8 @@ public class EndToEndCrawlTests
                     default:
                         Html(response, Page("Home", "Home", """
                             <p>Welcome.</p>
+                            <img width="10" height="10" src="/sign.svg" alt="Fixture sign">
+                            <a href="/other-old">Other redirect</a><a href="/target#:~:text=fixture">Fixture fragment</a>
                             <nav>
                               <a href="/old">Old</a>
                               <a href="/canonical-page">Canonical</a>
@@ -186,7 +227,7 @@ public class EndToEndCrawlTests
         }
 
         private static string Page(string title, string h1, string body, string head = "")
-            => $"<html><head><title>{title}</title>{head}</head><body><h1>{h1}</h1>{body}</body></html>";
+            => $"<html lang=\"en\"><head><title>{title}</title><meta name=\"description\" content=\"A fixture description for our pages.\"><meta property=\"article:published_time\" content=\"2025-01-23\">{head}</head><body><h1>{h1}</h1>{body}</body></html>";
 
         private static void Html(HttpListenerResponse response, string html) => Text(response, html, "text/html; charset=utf-8");
 

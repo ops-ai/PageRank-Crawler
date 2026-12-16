@@ -25,6 +25,11 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
             ApplicationName = "PageRank-Crawler"
         });
 
+        return await ImportFromServiceAsync(service, inspectionCandidates, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task<GscImport> ImportFromServiceAsync(SearchConsoleService service, IReadOnlyList<string> inspectionCandidates, CancellationToken cancellationToken)
+    {
         var end = DateTime.UtcNow.Date.AddDays(-2);
         var start = end.AddDays(-Math.Max(1, config.LookbackDays));
         var import = new GscImport
@@ -35,6 +40,21 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
             Pages = await QueryPagesAsync(service, start, end, cancellationToken).ConfigureAwait(false),
             Queries = await QueryQueriesAsync(service, start, end, cancellationToken).ConfigureAwait(false)
         };
+
+        foreach (var dimension in new[] { "date", "country", "device" })
+        {
+            var rows = await QueryAsync(service, start, end, ["page", dimension], cancellationToken).ConfigureAwait(false);
+            import.Breakdowns.AddRange(rows.Where(r => r.Keys?.Count == 2)
+                .Select(r => new Models.SearchBreakdown("web", dimension, r.Keys[1], r.Keys[0], r.Clicks ?? 0, r.Impressions ?? 0)));
+        }
+        var images = await QueryAsync(service, start, end, ["page"], cancellationToken, "image").ConfigureAwait(false);
+        import.Breakdowns.AddRange(images.Where(r => r.Keys?.Count == 1)
+            .Select(r => new Models.SearchBreakdown("image", "page", r.Keys[0], r.Keys[0], r.Clicks ?? 0, r.Impressions ?? 0)));
+        var totals = await QueryAsync(service, start, end, ["date"], cancellationToken).ConfigureAwait(false);
+        foreach (var row in totals.Where(r => r.Keys?.Count == 1))
+            import.Breakdowns.Add(new("web", "date", row.Keys[0], null, row.Clicks ?? 0, row.Impressions ?? 0));
+        import.TotalClicks = totals.Sum(r => r.Clicks ?? 0);
+        import.TotalImpressions = totals.Sum(r => r.Impressions ?? 0);
 
         var candidates = inspectionCandidates.Take(Math.Max(0, config.InspectionLimit)).ToList();
         foreach (var url in candidates)
@@ -52,6 +72,9 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
                 import.Inspections.Add(new GscInspection
                 {
                     Url = url,
+                    InspectedAt = DateTimeOffset.UtcNow,
+                    CrawledAs = status?.CrawledAs,
+                    PageFetchState = status?.PageFetchState,
                     CoverageState = status?.CoverageState ?? "",
                     Verdict = status?.Verdict ?? "",
                     GoogleCanonical = status?.GoogleCanonical ?? "",
@@ -63,7 +86,7 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
                 logger.LogWarning("URL Inspection quota was reached after {Count} URLs", import.Inspections.Count);
                 break;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "URL Inspection failed for {Url}", url);
             }
@@ -100,7 +123,7 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
         }).Where(row => row.Page.Length > 0 && row.Query.Length > 0).ToList();
     }
 
-    private async Task<List<ApiDataRow>> QueryAsync(SearchConsoleService service, DateTime start, DateTime end, IList<string> dimensions, CancellationToken cancellationToken)
+    private async Task<List<ApiDataRow>> QueryAsync(SearchConsoleService service, DateTime start, DateTime end, IList<string> dimensions, CancellationToken cancellationToken, string searchType = "web")
     {
         var collected = new List<ApiDataRow>();
         var startRow = 0;
@@ -113,7 +136,7 @@ public sealed class SearchConsoleImporter(GscConfig config, ILogger logger)
                 Dimensions = dimensions,
                 RowLimit = 25000,
                 StartRow = startRow,
-                Type = "web"
+                Type = searchType
             };
             var response = await service.Searchanalytics.Query(request, config.SiteUrl).ExecuteAsync(cancellationToken).ConfigureAwait(false);
             var rows = response.Rows ?? [];

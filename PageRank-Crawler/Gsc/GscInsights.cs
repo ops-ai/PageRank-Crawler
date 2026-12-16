@@ -19,6 +19,10 @@ public sealed class GscPageMetric
 
 public sealed class GscInspection
 {
+    public DateTimeOffset? InspectedAt { get; set; }
+    public string? CrawledAs { get; set; }
+    public string? PageFetchState { get; set; }
+
     public string Url { get; set; } = "";
 
     public string CoverageState { get; set; } = "";
@@ -32,6 +36,8 @@ public sealed class GscInspection
 
 public sealed class GscImport
 {
+    public List<SearchBreakdown> Breakdowns { get; set; } = [];
+
     public List<GscPageMetric> Pages { get; set; } = [];
 
     public List<GscQueryRow> Queries { get; set; } = [];
@@ -70,6 +76,7 @@ public static class GscInsights
     {
         var summary = new GscSummary
         {
+            PropertyTotalsObserved = import.Breakdowns.Any(b => b.Page == null && b.Dimension == "date") || import.TotalImpressions > 0 || import.TotalClicks > 0,
             Source = import.Source,
             StartDate = import.StartDate,
             EndDate = import.EndDate,
@@ -94,6 +101,7 @@ public static class GscInsights
 
         import.Pages.RemoveAll(page => !normalizer.IsInternal(page.Url));
         import.Queries.RemoveAll(query => query.Page.Length > 0 && !normalizer.IsInternal(query.Page));
+        import.Breakdowns.RemoveAll(row => row.Page is { Length: > 0 } url && !normalizer.IsInternal(url));
         summary.PageRows = import.Pages.Count;
         summary.QueryRows = import.Queries.Count;
         return summary;
@@ -105,6 +113,11 @@ public static class GscInsights
         snapshot.Pages.RemoveAll(page => page.GscOnly);
         foreach (var page in snapshot.Pages)
         {
+            page.InspectedAt = null;
+            page.GoogleCrawledAs = null;
+            page.GooglePageFetchState = null;
+            page.HasSearchPerformanceRow = null;
+            page.LastObservedImpressionDate = null;
             page.Clicks = 0;
             page.Impressions = 0;
             page.Ctr = 0;
@@ -128,6 +141,7 @@ public static class GscInsights
                 pages[url] = page;
             }
 
+            page.HasSearchPerformanceRow = true;
             page.Clicks += metric.Clicks;
             page.Impressions += metric.Impressions;
             page.Ctr = page.Impressions == 0 ? 0 : page.Clicks / page.Impressions;
@@ -142,6 +156,9 @@ public static class GscInsights
 
             page.CoverageState = inspection.CoverageState;
             page.IndexVerdict = inspection.Verdict;
+            page.InspectedAt = inspection.InspectedAt;
+            page.GoogleCrawledAs = inspection.CrawledAs;
+            page.GooglePageFetchState = inspection.PageFetchState;
             page.GoogleCanonical = inspection.GoogleCanonical;
             page.LastCrawlTime = inspection.LastCrawlTime;
         }
@@ -149,7 +166,15 @@ public static class GscInsights
         foreach (var query in import.Queries)
             query.Page = normalizer.Normalize(query.Page) ?? query.Page;
 
+        snapshot.SearchBreakdowns = import.Breakdowns;
+        foreach (var row in import.Breakdowns.Where(r => r.SearchType == "web" && r.Dimension == "date" && r.Page != null && r.Impressions > 0))
+        {
+            var url = normalizer.Normalize(row.Page!) ?? row.Page!;
+            if (pages.TryGetValue(url, out var page) && string.CompareOrdinal(page.LastObservedImpressionDate, row.Key) < 0)
+                page.LastObservedImpressionDate = row.Key;
+        }
         snapshot.Queries = import.Queries;
+        Analysis.SearchCoverage.Update(snapshot);
         snapshot.GscImported = true;
         snapshot.Issues.RemoveAll(issue => Codes.Contains(issue.Code, StringComparer.Ordinal));
         snapshot.Issues.AddRange(Build(snapshot, config, normalizer, keywords, known));

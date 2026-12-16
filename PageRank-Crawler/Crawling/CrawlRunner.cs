@@ -63,7 +63,15 @@ public sealed class CrawlRunner
 
         try
         {
-            var fetcher = new PageFetcher(http, browser, _config, normalizer, _logger, screenshots, robots);
+            using var pageHandler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                PlaintextStreamFilter = HttpCapture.ObserveConnection
+            };
+            using var pageHttp = new HttpClient(pageHandler) { Timeout = http.Timeout };
+            pageHttp.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip, deflate, br");
+            var fetcher = new PageFetcher(pageHttp, browser, _config, normalizer, _logger, screenshots, robots);
             var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
                 .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, cancellationToken), cancellationToken))
                 .ToArray();
@@ -97,6 +105,10 @@ public sealed class CrawlRunner
             home.InSitemap = sitemapSet.Contains(startUrl);
 
         _logger.LogInformation("Crawl finished with {Pages} pages", saved.Count);
+        if (robots is RobotsPolicy policy)
+            foreach (var page in saved.Values)
+                if (Uri.TryCreate(page.Url, UriKind.Absolute, out var target)) page.RobotsDecision = policy.Explain(target);
+
         return new CrawlResult
         {
             StartUrl = startUrl,

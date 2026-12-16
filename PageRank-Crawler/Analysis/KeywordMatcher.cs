@@ -136,6 +136,8 @@ public static class KeywordWords
         "a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "with"
     };
 
+    internal static bool IsStopWord(string word) => Small.Contains(word);
+
     // Maine is left out: its code is "me", and "near me" would then match pages about Maine.
     private static readonly Dictionary<string, string> States = new(StringComparer.Ordinal)
     {

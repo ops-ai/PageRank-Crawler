@@ -9,6 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Data/public_suffix_list.dat" LogicalName="PublicSuffixList" />
+    <EmbeddedResource Include="../docs/phase-1-mappings.tsv" LogicalName="PhaseOneMappings" />
     <InternalsVisibleTo Include="PageRank-Crawler.Tests" />
   </ItemGroup>
 

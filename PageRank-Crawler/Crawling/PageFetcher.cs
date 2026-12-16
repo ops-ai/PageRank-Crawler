@@ -11,6 +11,8 @@ namespace PageRank_Crawler.Crawling;
 
 public sealed class RawFetch
 {
+    public List<HttpObservation> Transactions { get; } = [];
+
     public int StatusCode { get; set; }
 
     public string FinalUrl { get; set; } = "";
@@ -66,6 +68,8 @@ public sealed class PageFetcher
         var rendered = await renderedTask.ConfigureAwait(false);
 
         var finalUrl = FirstNonEmpty(raw.FinalUrl, rendered.FinalUrl, url);
+        if (rendered.StatusCode is < 200 or >= 300 || rendered.FinalUrl != finalUrl)
+            rendered.Extracted = null;
         var blocked = raw.RobotsBlocked || rendered.RobotsBlocked || !DestinationAllowed(finalUrl);
         var status = blocked ? 0 : raw.StatusCode != 0 ? raw.StatusCode : rendered.StatusCode;
         var snapshots = new List<PageSnapshot>();
@@ -76,6 +80,7 @@ public sealed class PageFetcher
 
             snapshots.Add(new PageSnapshot
             {
+                Http = raw.Transactions.FirstOrDefault(item => item.Url == hop.From),
                 Url = hop.From,
                 FinalUrl = finalUrl,
                 StatusCode = hop.StatusCode,
@@ -87,6 +92,7 @@ public sealed class PageFetcher
 
         var page = new PageSnapshot
         {
+            Http = raw.Transactions.LastOrDefault(item => item.Url == finalUrl),
             Url = finalUrl,
             FinalUrl = finalUrl,
             StatusCode = status,
@@ -162,7 +168,42 @@ public sealed class PageFetcher
             page.Links = PageExtractor.AggregateLinks(finalUrl, rawExtract, rawExtract, pageNofollow, _normalizer);
         }
 
+        if (status is >= 200 and < 300 && (rawExtract != null || rendered.Extracted != null))
+        {
+            page.Document = new DocumentCapture
+            {
+                ImageRules = _robots is RobotsPolicy policy ?
+                    (rendered.Extracted?.Evidence ?? rawExtract?.Evidence)?.ImageOccurrences
+                        .Select(i => i.Url).Distinct().Select(policy.ImageRule).OfType<ResourceRule>().ToList() ?? [] : [],
+                Raw = rawExtract?.Evidence,
+                Rendered = rendered.Extracted?.Evidence,
+                BrowserNavigations = rendered.Navigations,
+                BrowserResponses = rendered.Responses.ToList(),
+                BrowserUrl = rendered.StatusCode > 0 ? rendered.FinalUrl : null,
+                BrowserRemoteAddress = rendered.RemoteAddress,
+                BrowserResponsesCapped = rendered.ResponsesCapped,
+                BrowserCertificateChainSha256 = rendered.CertificateChain,
+                BrowserSctLogIds = rendered.SctLogs,
+                BrowserTlsProtocol = rendered.TlsProtocol
+            };
+            if (rawExtract != null && rendered.Extracted != null && rendered.Error.Length == 0
+                && string.Equals(raw.FinalUrl, rendered.FinalUrl, StringComparison.Ordinal))
+            {
+                var original = Analysis.TextTokens.Tokenize(rawExtract.VisibleText).CountBy(word => word).ToDictionary();
+                var after = Analysis.TextTokens.Tokenize(rendered.Extracted.VisibleText);
+                var added = after.CountBy(word => word).Sum(pair => Math.Max(0, pair.Value - original.GetValueOrDefault(pair.Key)));
+                page.Document.TokenComparisonPartial = page.Http?.TextTruncated == true || rawExtract.VisibleText.Length >= 200000 || rendered.Extracted.VisibleText.Length >= 200000;
+                page.Document.NewRenderedTokens = added;
+                page.Document.NewRenderedTokenFraction = after.Count > 0 ? (double)added / after.Count : null;
+            }
+        }
         snapshots.Add(page);
+        if (_browser != null && url == snapshots.First().Url && rendered.StatusCode > 0)
+        {
+            var desktop = _config.CompareDesktopNavigation ? await RenderAsync(url, cancellationToken, desktop: true).ConfigureAwait(false) : null;
+            snapshots.First().Navigation = new(url, rendered.FinalUrl,
+                desktop is { StatusCode: > 0, RobotsBlocked: false } ? desktop.FinalUrl : null);
+        }
         return snapshots;
     }
 
@@ -186,8 +227,43 @@ public sealed class PageFetcher
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
                 request.Headers.TryAddWithoutValidation("User-Agent", _config.UserAgent);
                 request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml");
+                var decision = (_robots as RobotsPolicy)?.Explain(new Uri(current));
+                var observation = new HttpObservation
+                {
+                    AllowedByRobots = decision?.Allowed,
+                    RobotsSource = decision?.SourceUrl,
+                    RobotsRetrievedAt = decision?.RetrievedAt,
+                    Url = current,
+                    StartedAt = DateTimeOffset.UtcNow,
+                    RequestHeaders = HttpCapture.Headers(_http.DefaultRequestHeaders, request.Headers)
+                };
+                request.Options.Set(HttpCapture.ObservationKey, observation);
+                result.Transactions.Add(observation);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
+                observation.ElapsedMs = clock.Elapsed.TotalMilliseconds;
+                observation.Status = status;
+                if (request.Headers.IfModifiedSince.HasValue || request.Headers.IfNoneMatch.Count > 0)
+                {
+                    observation.ConditionalStatus = status;
+                    observation.ConditionalNotModified = status == 304 ? true : null;
+                }
+                observation.ReceivedHeaders = true;
+                observation.Version = response.Version.ToString();
+                observation.DeclaredBytes = response.Content.Headers.ContentLength;
+                observation.MediaType = response.Content.Headers.ContentType?.MediaType;
+                observation.Charset = response.Content.Headers.ContentType?.CharSet;
+                observation.RangeStart = response.Content.Headers.ContentRange?.From;
+                observation.RangeEnd = response.Content.Headers.ContentRange?.To;
+                observation.RangeTotal = response.Content.Headers.ContentRange?.Length;
+                observation.RawLocation = response.Headers.Location is { } location ? EvidencePrivacy.StripUserInfo(location.OriginalString) : null;
+                observation.AuthenticationScheme = response.Headers.WwwAuthenticate.FirstOrDefault()?.Scheme;
+                observation.ResponseHeaders = HttpCapture.Headers(response.Headers, response.Content.Headers);
+                if (observation.ResponseHeaders.TryGetValue("Refresh", out var refresh) &&
+                    double.TryParse(refresh.FirstOrDefault()?.Split(';')[0], System.Globalization.NumberStyles.AllowDecimalPoint,
+                        System.Globalization.CultureInfo.InvariantCulture, out var seconds))
+                    observation.RefreshDelaySeconds = seconds;
                 if (status is >= 300 and < 400 && response.Headers.Location != null)
                 {
                     var next = _normalizer.Normalize(response.Headers.Location.IsAbsoluteUri
@@ -206,7 +282,10 @@ public sealed class PageFetcher
                 result.XRobotsTag = response.Headers.TryGetValues("X-Robots-Tag", out var tags) ? string.Join(", ", tags) : "";
                 result.ContentType = response.Content.Headers.ContentType?.MediaType ?? "";
                 if (status is >= 200 and < 300)
-                    result.Body = await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
+                    result.Body = await HttpCapture.ReadBodyAsync(response.Content, observation, cancellationToken).ConfigureAwait(false);
+                observation.ElapsedMs = clock.Elapsed.TotalMilliseconds;
+                if (_config.RevalidateWithValidators && status == 200 && (response.Headers.ETag != null || response.Content.Headers.LastModified.HasValue))
+                    await RevalidateAsync(request, response, observation, cancellationToken).ConfigureAwait(false);
                 return result;
             }
 
@@ -214,15 +293,52 @@ public sealed class PageFetcher
             result.FinalUrl = current;
             return result;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
+            if (result.Transactions.LastOrDefault() is { } observation)
+            {
+                observation.Error = ex.GetType().Name;
+                if (ex is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError })
+                {
+                    observation.TransportError = ex.InnerException?.Message ?? ex.Message;
+                    if (observation.TransportError.Contains("certificate", StringComparison.OrdinalIgnoreCase))
+                        observation.TlsValidationError = observation.TransportError;
+                }
+            }
             result.Error = ex.Message;
             result.FinalUrl = current;
             return result;
         }
     }
 
-    private async Task<RenderedFetch> RenderAsync(string url, CancellationToken cancellationToken)
+    private async Task RevalidateAsync(HttpRequestMessage original, HttpResponseMessage response, HttpObservation observation, CancellationToken token)
+    {
+        using var check = new HttpRequestMessage(HttpMethod.Get, original.RequestUri);
+        check.Headers.TryAddWithoutValidation("User-Agent", _config.UserAgent);
+        if (original.Headers.TryGetValues("Accept", out var accept)) check.Headers.TryAddWithoutValidation("Accept", accept);
+        if (response.Headers.ETag is { } etag)
+        {
+            check.Headers.IfNoneMatch.Add(etag);
+            observation.ConditionalValidator = "If-None-Match";
+        }
+        else
+        {
+            check.Headers.IfModifiedSince = response.Content.Headers.LastModified;
+            observation.ConditionalValidator = "If-Modified-Since";
+        }
+        try
+        {
+            using var reply = await _http.SendAsync(check, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            observation.ConditionalStatus = (int)reply.StatusCode;
+            if (reply.StatusCode == HttpStatusCode.NotModified) observation.ConditionalNotModified = true;
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "Conditional request unavailable for {Url}", original.RequestUri);
+        }
+    }
+
+    private async Task<RenderedFetch> RenderAsync(string url, CancellationToken cancellationToken, bool desktop = false)
     {
         var rendered = new RenderedFetch { FinalUrl = url };
         IBrowserContext? context = null;
@@ -231,6 +347,19 @@ public sealed class PageFetcher
             var browser = _browser ?? throw new InvalidOperationException("No browser is available for a rendered fetch.");
             context = await browser.CreateBrowserContextAsync().ConfigureAwait(false);
             var page = await context.NewPageAsync().ConfigureAwait(false);
+            var tls = new BrowserTlsEvidence();
+            if (!desktop)
+            {
+                if (_config.CaptureNetworkIdentity) page.Client.MessageReceived += tls.OnMessage;
+                page.Client.MessageReceived += (_, args) =>
+                {
+                    if (args.MessageID != "Page.frameScheduledNavigation" || !args.MessageData.TryGetProperty("reason", out var reason) ||
+                        !args.MessageData.TryGetProperty("url", out var target)) return;
+                    lock (rendered.Navigations)
+                        if (rendered.Navigations.Count < DocumentCollector.Limit)
+                            rendered.Navigations.Add(new(DocumentCollector.Short(reason.GetString()), DocumentCollector.Short(target.GetString())));
+                };
+            }
             await page.SetRequestInterceptionAsync(true).ConfigureAwait(false);
             page.Request += async (_, requestEvent) =>
             {
@@ -239,8 +368,11 @@ public sealed class PageFetcher
                 {
                     if (request.ResourceType == ResourceType.Document && !DestinationAllowed(request.Url))
                     {
-                        rendered.RobotsBlocked = true;
-                        rendered.FinalUrl = _normalizer.Normalize(request.Url) ?? request.Url;
+                        if (request.Frame == page.MainFrame)
+                        {
+                            rendered.RobotsBlocked = true;
+                            rendered.FinalUrl = _normalizer.Normalize(request.Url) ?? request.Url;
+                        }
                         await request.AbortAsync().ConfigureAwait(false);
                         return;
                     }
@@ -252,13 +384,27 @@ public sealed class PageFetcher
                     _logger.LogDebug(ex, "Could not continue a browser request to {Url}", request.Url);
                 }
             };
-            await page.SetUserAgentAsync(_config.UserAgent).ConfigureAwait(false);
+            page.Response += (_, args) =>
+            {
+                var reply = args.Response;
+                if (reply.Request.ResourceType is not (ResourceType.Document or ResourceType.Image or ResourceType.Media)) return;
+                string? Header(string key) => reply.Headers.TryGetValue(key, out var value) ? DocumentCollector.Short(value) : null;
+                lock (rendered.Responses)
+                {
+                    if (rendered.Responses.Count >= DocumentCollector.Limit) rendered.ResponsesCapped = true;
+                    if (rendered.Responses.Count < DocumentCollector.Limit)
+                        rendered.Responses.Add(new(DocumentCollector.Short(reply.Url), reply.Request.Method.ToString(), reply.Request.ResourceType.ToString(), (int)reply.Status,
+                            Header("location"), Header("content-type"), Header("x-robots-tag"), Header("x-frame-options"),
+                            HttpCapture.FrameAncestors(Header("content-security-policy")), long.TryParse(Header("content-length"), out var bytes) ? bytes : null));
+                }
+            };
+            await page.SetUserAgentAsync(desktop ? _config.DesktopUserAgent : _config.UserAgent).ConfigureAwait(false);
             await page.SetViewportAsync(new ViewPortOptions
             {
-                Width = _config.ViewportWidth,
-                Height = _config.ViewportHeight,
-                IsMobile = true,
-                HasTouch = true,
+                Width = desktop ? 1280 : _config.ViewportWidth,
+                Height = desktop ? 800 : _config.ViewportHeight,
+                IsMobile = !desktop,
+                HasTouch = !desktop,
                 DeviceScaleFactor = 2
             }).ConfigureAwait(false);
 
@@ -280,9 +426,28 @@ public sealed class PageFetcher
             if (response != null)
             {
                 rendered.StatusCode = (int)response.Status;
+                rendered.RemoteAddress = _config.CaptureNetworkIdentity ? response.RemoteAddress?.IP : null;
+                rendered.TlsProtocol = response.SecurityDetails?.Protocol;
+                if (_config.CaptureNetworkIdentity && !desktop && response.SecurityDetails != null && Uri.TryCreate(response.Url, UriKind.Absolute, out var origin))
+                {
+                    rendered.SctLogs = tls.Logs(response.Url);
+                    try { rendered.CertificateChain = await BrowserTlsEvidence.ChainAsync(page, origin).ConfigureAwait(false); }
+                    catch (Exception ex) { _logger.LogDebug(ex, "Chrome certificate-chain metadata unavailable for {Host}", origin.Host); }
+                }
                 rendered.FinalUrl = _normalizer.Normalize(page.Url) ?? page.Url;
             }
 
+            if (desktop) return rendered;
+            lock (rendered.Responses)
+            {
+                var committed = page.Frames.Where(f => f != page.MainFrame).Select(f => f.Url).ToHashSet(StringComparer.Ordinal);
+                for (var i = 0; i < rendered.Responses.Count; i++)
+                {
+                    var item = rendered.Responses[i];
+                    if (item.Kind == "Document" && committed.Contains(item.Url))
+                        rendered.Responses[i] = item with { FrameCommitted = true };
+                }
+            }
             try
             {
                 var json = await page.EvaluateFunctionAsync<string>(PageExtractor.BrowserScript).ConfigureAwait(false);
@@ -340,23 +505,6 @@ public sealed class PageFetcher
         return rendered;
     }
 
-    private static async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var reader = new StreamReader(stream);
-        var buffer = new char[16 * 1024];
-        var builder = new StringBuilder();
-        while (builder.Length < 2_000_000)
-        {
-            var read = await reader.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, 2_000_000 - builder.Length)), cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-                break;
-            builder.Append(buffer, 0, read);
-        }
-
-        return builder.ToString();
-    }
-
     private static double Metric(IDictionary<string, decimal> metrics, string name)
         => metrics.TryGetValue(name, out var value) ? (double)value : 0;
 
@@ -397,6 +545,14 @@ public sealed class PageFetcher
 
     private sealed class RenderedFetch
     {
+        public bool ResponsesCapped { get; set; }
+        public List<NamedValue> Navigations { get; } = [];
+        public List<BrowserTransaction> Responses { get; } = [];
+        public string? RemoteAddress { get; set; }
+        public string[]? CertificateChain { get; set; }
+        public string[]? SctLogs { get; set; }
+        public string? TlsProtocol { get; set; }
+
         public int StatusCode { get; set; }
 
         public string FinalUrl { get; set; } = "";

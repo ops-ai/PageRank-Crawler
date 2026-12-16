@@ -23,6 +23,13 @@ public sealed class CrawlConfig
     public const string DefaultUserAgent =
         "Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.139 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
 
+    // Optional second navigation for device comparisons. Each comparison uses a fresh isolated context.
+    public bool CompareDesktopNavigation { get; set; }
+    public bool RevalidateWithValidators { get; set; }
+    public bool CaptureNetworkIdentity { get; set; }
+    public string DesktopUserAgent { get; set; } =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+
     public string UserAgent { get; set; } = DefaultUserAgent;
 
     public int ViewportWidth { get; set; } = 412;

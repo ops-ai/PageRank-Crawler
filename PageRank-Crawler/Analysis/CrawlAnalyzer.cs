@@ -23,6 +23,8 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
 
         var snapshot = new RunSnapshot
         {
+            EvidenceVersion = Reporting.MappingCatalog.Version,
+            Limits = new(config.MaxPages, config.MaxDepth, config.MaxPerPattern, Crawling.DocumentCollector.Limit, config.CompareDesktopNavigation, config.CaptureNetworkIdentity),
             Host = crawl.Host,
             StartUrl = crawl.StartUrl,
             CrawledAt = crawl.CrawledAt,
@@ -33,6 +35,10 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
             KeywordHits = KeywordAnalyzer.Analyze(crawl.Pages, links, keywords)
         };
 
+        var normalizer = new Crawling.UrlNormalizer(new Uri(crawl.StartUrl), config.IgnoredQueryParameters, config.HostAliases);
+        SiteDiagnostics.Apply(snapshot, crawl.Pages, pages, normalizer);
+        CrossPageEvidence.Apply(snapshot, normalizer);
+        ContentMeasures.Apply(crawl.Pages, pages);
         snapshot.Issues = IssueDetector.Detect(snapshot, keywords, config);
         snapshot.Suggestions = LinkSuggester.Suggest(snapshot);
         IssuePrioritizer.Apply(snapshot);
@@ -57,6 +63,10 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
     {
         return new SnapshotPage
         {
+            RobotsDecision = source.RobotsDecision,
+            Navigation = source.Navigation,
+            Http = source.Http,
+            Document = source.Document,
             Url = source.Url,
             FinalUrl = source.FinalUrl.Length == 0 ? source.Url : source.FinalUrl,
             StatusCode = source.StatusCode,
