@@ -553,7 +553,7 @@ public sealed class PageFetcher
                 try
                 {
                     rendered.Visibility = await Visibility.BrowserProbe.Capture(
-                        page, _config.Visibility, url, mode, rendered.StatusCode, language);
+                        page, _config.Visibility, _normalizer, url, mode, rendered.StatusCode, language);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
                 {

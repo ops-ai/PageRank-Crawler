@@ -202,6 +202,20 @@ internal static class ContentChecks
                 )
         )
         {
+            var overlay = pages
+                .GetValueOrDefault(r.FinalUrl)
+                ?.Document?.Rendered?.Study.FirstOrDefault(e => e.Kind == "viewport")
+                ?.Values.GetValueOrDefault("maxOverlayFraction");
+            var overlayReference =
+                r.Ads.Any(ad => ad.Position is "fixed" or "sticky")
+                && double.TryParse(
+                    overlay,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var overlap
+                )
+                && overlap > 0
+                    ? $" Related viewport observation for {r.FinalUrl}: maxOverlayFraction={overlay} (all overlays)."
+                    : "";
             var positions = string.Join(
                 "; ",
                 r.Ads.Select(a =>
@@ -214,7 +228,7 @@ internal static class ContentChecks
                 r.At,
                 Context,
                 "fixed mobile viewport; rendered ad regions",
-                $"Viewport {r.Width}x{r.Height} CSS px; identified first-screen ads [{positions}]; first substantive content top={r.ContentTop} CSS px; layout sample complete={r.LayoutComplete}; screenshot={r.Screenshot ?? "unavailable"}; fixed/sticky regions overlap the phase 2 overlay observation."
+                $"Viewport {r.Width}x{r.Height} CSS px; identified first-screen ads [{positions}]; first substantive content top={r.ContentTop} CSS px; layout sample complete={r.LayoutComplete}; screenshot={r.Screenshot ?? "unavailable"}.{overlayReference}"
             );
         }
         if (!report.Findings.Any(f => f.Check == 18) && renders.Any())

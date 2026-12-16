@@ -72,12 +72,14 @@ public sealed class CrawlRunner
 
         var frontier = new Frontier(_config.MaxPages, _config.MaxDepth, _config.MaxPerPattern);
         Enqueue(frontier, normalizer, include, exclude, startUrl, 0);
-        foreach (var target in _config.Visibility.Targets().Distinct())
+        var visibilityTargets = _config.Visibility.Targets().ToHashSet(StringComparer.Ordinal);
+        foreach (var target in visibilityTargets)
             Enqueue(frontier, normalizer, include, exclude, target, 0);
         foreach (var url in sitemapSet)
             Enqueue(frontier, normalizer, include, exclude, url, 0);
 
         var saved = new ConcurrentDictionary<string, PageSnapshot>(StringComparer.Ordinal);
+        var renderSamples = new ConcurrentBag<(string Page, Visibility.VisibilityRender Render)>();
         var browser = await Puppeteer.LaunchAsync(new LaunchOptions
         {
             Headless = true,
@@ -105,7 +107,7 @@ public sealed class CrawlRunner
             pageHttp.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip, deflate, br");
             var fetcher = new PageFetcher(pageHttp, browser, _config, normalizer, _logger, screenshots, robots);
             var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
-                .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, cancellationToken), cancellationToken))
+                .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, visibilityTargets, renderSamples, cancellationToken), cancellationToken))
                 .ToArray();
             await Task.WhenAll(workers).ConfigureAwait(false);
         }
@@ -132,6 +134,9 @@ public sealed class CrawlRunner
                 Depth = 0
             });
         }
+
+        foreach (var (pageUrl, render) in renderSamples.OrderBy(sample => sample.Render.RequestUrl, StringComparer.Ordinal).ThenBy(sample => sample.Render.Mode, StringComparer.Ordinal))
+            saved[pageUrl].VisibilityRenders.Add(render);
 
         if (saved.TryGetValue(startUrl, out var home))
             home.InSitemap = sitemapSet.Contains(startUrl);
@@ -165,6 +170,8 @@ public sealed class CrawlRunner
         List<Regex> include,
         List<Regex> exclude,
         ConcurrentDictionary<string, PageSnapshot> saved,
+        HashSet<string> visibilityTargets,
+        ConcurrentBag<(string Page, Visibility.VisibilityRender Render)> renderSamples,
         CancellationToken cancellationToken)
     {
         _logger.LogInformation("Worker {Worker} starting", workerId);
@@ -181,7 +188,7 @@ public sealed class CrawlRunner
 
             try
             {
-                if (saved.ContainsKey(item.Url))
+                if (saved.ContainsKey(item.Url) && !visibilityTargets.Contains(item.Url))
                     continue;
 
                 if (!Uri.TryCreate(item.Url, UriKind.Absolute, out var uri) || !robots.IsAllowed(uri))
@@ -203,7 +210,15 @@ public sealed class CrawlRunner
                 foreach (var snapshot in snapshots)
                 {
                     snapshot.InSitemap = sitemap.Contains(snapshot.Url);
-                    if (saved.TryAdd(snapshot.Url, snapshot))
+                    foreach (var render in snapshot.VisibilityRenders)
+                        renderSamples.Add((snapshot.Url, render));
+                    snapshot.VisibilityRenders.Clear();
+                    if (snapshot.Url == item.Url && visibilityTargets.Contains(item.Url))
+                    {
+                        saved[item.Url] = snapshot;
+                        content = snapshot;
+                    }
+                    else if (saved.TryAdd(snapshot.Url, snapshot))
                         content = snapshot;
                     frontier.MarkSeen(snapshot.Url);
                 }

@@ -97,17 +97,6 @@ internal static class StoreChecks
                     n.Source,
                     $"{n.Detail}; effective {n.Start:O} through {n.End:O}."
                 );
-            if (p == null)
-            {
-                foreach (var id in new[] { 1, 2, 3, 4, 5 })
-                    Add(
-                        id,
-                        Missing,
-                        "No dated profile observation matching both stable IDs at the requested time."
-                    );
-                continue;
-            }
-            joined.Add((s, p));
             var local =
                 s.TimeZone == null
                     ? (DateTimeOffset?)null
@@ -120,21 +109,48 @@ internal static class StoreChecks
                 var page = pages.GetValueOrDefault(s.Url);
                 var publisher = PageHours(s, page, day.Value);
                 var roster = Schedule(s.Hours.On(day.Value));
-                var profile = Schedule(p.Hours.On(day.Value));
+                var profile = Schedule(p?.Hours.On(day.Value));
+                var yesterday = day.Value.AddDays(-1);
+                var minute = local!.Value.Hour * 60 + local.Value.Minute;
+                var rosterOpen = OpenAt(roster, Schedule(s.Hours.On(yesterday)), minute);
+                var profileOpen = OpenAt(profile, Schedule(p?.Hours.On(yesterday)), minute);
+                var publisherOpen = OpenAt(publisher, PageHours(s, page, yesterday), minute);
+                var conflictingStates =
+                    new[] { rosterOpen, profileOpen, publisherOpen }
+                        .Where(state => state != "unknown")
+                        .Distinct()
+                        .Count() > 1;
                 var values = new[] { roster, profile, publisher }
                     .OfType<string>()
                     .Distinct()
                     .ToArray();
                 Add(
                     1,
-                    values.Length > 1 ? Discrepancy
-                        : roster == null || profile == null || publisher == null ? Missing
+                    values.Length > 1 || conflictingStates ? Discrepancy
+                        : roster == null
+                        || profile == null
+                        || publisher == null
+                        || rosterOpen == "unknown"
+                        || profileOpen == "unknown"
+                        || publisherOpen == "unknown"
+                            ? Missing
                         : Context,
-                    $"{local:O} ({s.TimeZone}); roster {roster ?? "unknown"}; profile {profile ?? "unknown"}; rendered page {publisher ?? "unknown"}; roster open at time: {OpenAt(s.Hours, local!.Value)}; profile open at time: {OpenAt(p.Hours, local.Value)}."
+                    $"{local:O} ({s.TimeZone}); roster {roster ?? "unknown"}; profile {profile ?? "unknown"}; rendered page {publisher ?? "unknown"}; roster open at time: {rosterOpen}; profile open at time: {profileOpen}; rendered page open at time: {publisherOpen}."
                 );
             }
             else
                 Add(1, Missing, "Store time zone unavailable.");
+            if (p == null)
+            {
+                foreach (var id in new[] { 2, 3, 4, 5 })
+                    Add(
+                        id,
+                        Missing,
+                        "No dated profile observation matching both stable IDs at the requested time."
+                    );
+                continue;
+            }
+            joined.Add((s, p));
             bool planned = day.HasValue && (s.ClosedFrom.HasValue || s.ReopensOn.HasValue);
             bool? expected = planned
                 ? (
@@ -303,12 +319,8 @@ internal static class StoreChecks
             ? t.Hour * 60 + t.Minute
         : null;
 
-    private static string OpenAt(HoursInput h, DateTimeOffset local)
+    private static string OpenAt(string? today, string? yesterday, int minute)
     {
-        var day = DateOnly.FromDateTime(local.DateTime);
-        var minute = local.Hour * 60 + local.Minute;
-        var today = Schedule(h.On(day));
-        var yesterday = Schedule(h.On(day.AddDays(-1)));
         bool Open(string? value, bool prior) =>
             value != null
             && value != "closed"

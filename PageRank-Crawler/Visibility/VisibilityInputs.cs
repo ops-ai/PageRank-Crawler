@@ -63,6 +63,12 @@ public sealed class VisibilityInputs
             );
         foreach (var s in input.Stores)
         {
+            if (
+                s.Campaigns.Any(c => c.ValidThrough == default || string.IsNullOrWhiteSpace(c.Kind))
+            )
+                throw new InvalidDataException(
+                    "Each campaign requires its kind and approved validThrough date."
+                );
             if (s.ReopensOn <= s.ClosedFrom)
                 throw new InvalidDataException("Reopening must follow the closure date.");
             if (s.TimeZone != null)

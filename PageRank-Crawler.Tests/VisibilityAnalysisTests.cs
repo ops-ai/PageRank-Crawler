@@ -147,7 +147,7 @@ public class VisibilityAnalysisTests
         plan.Profiles = [p];
         plan.Stores[0].Hours.Weekly["Sunday"] = "22:00-02:00";
         plan.Stores[0].Hours.Special["2026-01-05"] = "closed";
-        p.Hours.Special["2026-01-05"] = "09:00-18:00";
+        p.Hours.Special["2026-01-05"] = "closed";
         p.Hours.Weekly["Sunday"] = "closed";
         VisibilityAnalysis.Apply(run, plan);
         var result = Assert.Single(
@@ -244,6 +244,30 @@ public class VisibilityAnalysisTests
         finally
         {
             File.Delete(name);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"literal":"winter sale","kind":"promotion"}""")]
+    [InlineData("""{"literal":"winter sale","validThrough":"2025-12-31"}""")]
+    public void Campaigns_require_declared_kind_and_expiry(string campaign)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(
+                path,
+                """{"source":"roster","observedAt":"2026-01-01T12:00:00Z","stores":[{"storeId":"a","url":"https://example.org/stores/a","campaigns":["""
+                    + campaign
+                    + """]}]}"""
+            );
+            Assert.Throws<InvalidDataException>(() =>
+                VisibilityInputs.Load(path, new UrlNormalizer(new Uri(A)))
+            );
+        }
+        finally
+        {
+            File.Delete(path);
         }
     }
 

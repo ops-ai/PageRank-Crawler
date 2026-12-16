@@ -49,8 +49,8 @@ public class VisibilityBrowserTests
                     case "/finder":
                         html =
                             req.Headers["Accept-Language"]?.StartsWith("fr") == true
-                                ? "<a href='/store'>Store</a>"
-                                : "<p>Choose a region</p>";
+                                ? "<a href='/store?tracking=fixture#hours'>Store</a>"
+                                : "<a href='/Store#hours'>Other path case</a>";
                         break;
                     case "/store":
                         html = """
@@ -73,7 +73,8 @@ public class VisibilityBrowserTests
                         res.Redirect(Url("store"));
                         break;
                     case "/parking":
-                        html = "<p>This domain is for sale</p>";
+                        html =
+                            "<div style='position:fixed;top:0'><ins data-ad-slot='a'>Ad</ins></div><p>This domain is for sale</p>";
                         break;
                     case "/player":
                         html = "<p>Player frame</p>";
@@ -139,6 +140,7 @@ public class VisibilityBrowserTests
             var cfg = new CrawlConfig
             {
                 Visibility = plan,
+                IgnoredQueryParameters = ["tracking"],
                 Concurrency = 1,
                 MaxPages = 16,
                 MaxDepth = 3,
@@ -146,7 +148,7 @@ public class VisibilityBrowserTests
                 TakeScreenshots = true,
             };
             var crawl = await new CrawlRunner(cfg, NullLogger.Instance).RunAsync(
-                new Uri(Url("finder")),
+                new Uri(Url("valid")),
                 dir,
                 CancellationToken.None
             );
@@ -190,6 +192,27 @@ public class VisibilityBrowserTests
             Assert.True(capture.ContentTop > capture.Height);
             Assert.True(File.Exists(Path.Combine(dir, capture.Screenshot!)));
             Assert.Contains(rows, r => r.Check == 18 && r.Evidence.Contains("div static"));
+            var staticAd = Assert.Single(rows, r => r.Check == 18 && r.Subject == store.Url);
+            Assert.DoesNotContain("overlay", staticAd.Evidence);
+            Assert.Contains(
+                rows,
+                r =>
+                    r.Check == 18
+                    && r.Subject == Url("parking")
+                    && r.Evidence.Contains("fixed")
+                    && r.Evidence.Contains("maxOverlayFraction=")
+            );
+            plan.Profiles.Clear();
+            store.Hours.Weekly["Monday"] = "closed";
+            VisibilityAnalysis.Apply(snapshot, plan);
+            Assert.Contains(
+                snapshot.Visibility!.Findings,
+                r =>
+                    r.Check == 1
+                    && r.Outcome == Discrepancy
+                    && r.Evidence.Contains("profile unknown")
+                    && r.Evidence.Contains("rendered page 08:00-18:00")
+            );
             Assert.Equal(0, hoursRequests);
         }
         finally

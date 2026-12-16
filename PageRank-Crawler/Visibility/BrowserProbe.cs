@@ -48,6 +48,7 @@ internal static class BrowserProbe
     internal static async Task<VisibilityRender> Capture(
         IPage page,
         VisibilityInputs plan,
+        Crawling.UrlNormalizer normalizer,
         string url,
         string mode,
         int status,
@@ -78,6 +79,12 @@ internal static class BrowserProbe
             json,
             new JsonSerializerOptions(JsonSerializerDefaults.Web)
         )!;
+        // Discard raw hrefs after normalization. Persist only approved store targets.
+        r.LinkedTargets = r
+            .LinkedTargets.Select(href => normalizer.Normalize(href))
+            .OfType<string>()
+            .Intersect(targets, StringComparer.Ordinal)
+            .ToList();
         r.RequestUrl = url;
         r.FinalUrl = EvidenceRecord.Clean(page.Url);
         r.Mode = mode;
@@ -103,9 +110,12 @@ internal static class BrowserProbe
           }
           const visible=(facts.length || parking)?clean(document.body?.innerText??''):'';
           text=clean(text);
-          const links=document.links,linked=new Set(),wanted=new Set(targets);
+          const links=document.links,linked=new Set();let hrefBytes=0,linksComplete=links.length<=5000;
           if(targets.length)for(let i=0;i<Math.min(links.length,5000);i++){
-            const a=links[i]; if(a.localName==='a'&&wanted.has(a.href)&&!a.relList.contains('nofollow'))linked.add(a.href);
+            const a=links[i]; if(a.localName!=='a'||a.relList.contains('nofollow'))continue;
+            if(a.href.length>4096){linksComplete=false;continue;}
+            hrefBytes+=a.href.length;if(hrefBytes>524288){linksComplete=false;break;}
+            linked.add(a.href);
           }
           let geoPermission=null;
           if(targets.length){try{geoPermission=(await navigator.permissions.query({name:'geolocation'})).state;}catch{}}
@@ -145,7 +155,7 @@ internal static class BrowserProbe
           }
           const parkingMarker=parking?visible.match(/\b(this domain (?:name )?is (?:for sale|parked)|buy this domain|domain parking powered by)\b/)?.[0]:null;
           return JSON.stringify({...viewport,domComplete:domComplete&&!!document.body,geoPermission,domFacts:facts.filter(f=>text.includes(clean(f))),
-            visibleComplete:!!document.body && visible.length<=200000,visibleFacts:facts.filter(f=>visible.slice(0,200000).includes(clean(f))),linkedTargets:[...linked],linksComplete:links.length<=5000,
+            visibleComplete:!!document.body && visible.length<=200000,visibleFacts:facts.filter(f=>visible.slice(0,200000).includes(clean(f))),linkedTargets:[...linked],linksComplete,
             parkingMarker,ads:ads.slice(0,24),contentTop,layoutComplete:adCandidates.length<=256&&candidates.length<=512&&ads.length<=24,
             playerFound,playerVisible,playerTop,playerWidth,playerHeight,playerState});
         }
