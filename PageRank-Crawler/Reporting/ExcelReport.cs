@@ -17,6 +17,13 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         AddSummary(package, snapshot);
+        if (snapshot.OptionalImports is { } imports)
+        {
+            Add(package, "Phase 3 Fields", Imports.ImportReport.Fields(imports));
+            if (imports.CruxFile != null) Add(package, "CrUX Observations", imports.Crux.Take(10000));
+            if (imports.RdapFile != null) Add(package, "Registry Events", imports.Registrations);
+            if (imports.MerchantFile != null) Add(package, "Merchant Offers", imports.Offers.Take(10000));
+        }
         if (snapshot.PhaseTwoVersion != null)
         {
             Add(package, "Phase 2 Fields", Evidence.PhaseTwoReport.Fields(snapshot));

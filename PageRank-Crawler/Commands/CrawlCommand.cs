@@ -20,6 +20,8 @@ public static class CrawlCommand
         var crawl = await new CrawlRunner(config.Crawl, logger).RunAsync(start, runDirectory, cancellationToken).ConfigureAwait(false);
         var snapshot = new CrawlAnalyzer(config.Crawl).Analyze(crawl, keywords);
 
+        Imports.OptionalImports.Apply(snapshot, config.Crawl.Imports);
+
         var paths = RunSnapshotStore
             .List(RunsRoot(config), start.Host)
             .Where(p =>
