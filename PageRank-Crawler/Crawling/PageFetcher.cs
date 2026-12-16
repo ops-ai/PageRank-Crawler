@@ -186,8 +186,70 @@ public sealed class PageFetcher
                 BrowserSctLogIds = rendered.SctLogs,
                 BrowserTlsProtocol = rendered.TlsProtocol
             };
-            if (rawExtract != null && rendered.Extracted != null && rendered.Error.Length == 0
-                && string.Equals(raw.FinalUrl, rendered.FinalUrl, StringComparison.Ordinal))
+            var fingerprint = Evidence.EvidenceRecord.At(
+                "fingerprint",
+                page.Url,
+                "TextTokens and SimHash v1"
+            );
+            var profile =
+                _config.UserAgent
+                + " "
+                + _config.ViewportWidth
+                + "x"
+                + _config.ViewportHeight
+                + (rendered.Extracted != null ? " rendered" : " raw");
+            fingerprint.Put(
+                "comparison",
+                Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(profile)
+                    )
+                )
+            );
+            fingerprint.Put(
+                "complete",
+                page.Http?.TextTruncated != true
+                    && (rawExtract?.VisibleText.Length ?? 0) < 200000
+                    && (rendered.Extracted?.VisibleText.Length ?? 0) < 200000
+            );
+            if (rawExtract != null)
+                fingerprint.Put(
+                    "raw",
+                    Analysis
+                        .SimHash.Compute(Analysis.TextTokens.Tokenize(rawExtract.VisibleText))
+                        .ToString("X16")
+                );
+            if (rendered.Extracted != null)
+                fingerprint.Put(
+                    "rendered",
+                    Analysis
+                        .SimHash.Compute(
+                            Analysis.TextTokens.Tokenize(rendered.Extracted.VisibleText)
+                        )
+                        .ToString("X16")
+                );
+            var words = Analysis.TextTokens.Tokenize(page.VisibleText);
+            for (int i = 0; i < Math.Min(8, words.Count - 2); i++)
+                fingerprint.Put("shingle." + i, string.Join(" ", words.Skip(i).Take(3)));
+            page.Study.Add(fingerprint);
+            if (
+                _config.CaptureAssetMetadata
+                && Uri.TryCreate(finalUrl, UriKind.Absolute, out var assetBase)
+            )
+                await Evidence.AssetCollector.CollectAsync(
+                    _http,
+                    _robots,
+                    assetBase,
+                    page.Document,
+                    _config.UserAgent,
+                    cancellationToken
+                );
+            if (
+                rawExtract != null
+                && rendered.Extracted != null
+                && rendered.Error.Length == 0
+                && string.Equals(raw.FinalUrl, rendered.FinalUrl, StringComparison.Ordinal)
+            )
             {
                 var original = Analysis.TextTokens.Tokenize(rawExtract.VisibleText).CountBy(word => word).ToDictionary();
                 var after = Analysis.TextTokens.Tokenize(rendered.Extracted.VisibleText);
@@ -200,9 +262,16 @@ public sealed class PageFetcher
         snapshots.Add(page);
         if (_browser != null && url == snapshots.First().Url && rendered.StatusCode > 0)
         {
-            var desktop = _config.CompareDesktopNavigation ? await RenderAsync(url, cancellationToken, desktop: true).ConfigureAwait(false) : null;
-            snapshots.First().Navigation = new(url, rendered.FinalUrl,
-                desktop is { StatusCode: > 0, RobotsBlocked: false } ? desktop.FinalUrl : null);
+            var desktop = _config.CompareDesktopNavigation
+                ? await RenderAsync(url, cancellationToken, desktop: true).ConfigureAwait(false)
+                : null;
+            if (desktop?.DesktopViewport is { } desktopViewport)
+                snapshots.First().Study.Add(desktopViewport);
+            snapshots.First().Navigation = new(
+                url,
+                rendered.FinalUrl,
+                desktop is { StatusCode: > 0, RobotsBlocked: false } ? desktop.FinalUrl : null
+            );
         }
         return snapshots;
     }
@@ -349,11 +418,18 @@ public sealed class PageFetcher
             var page = await context.NewPageAsync().ConfigureAwait(false);
             var tls = new BrowserTlsEvidence();
             var frames = new BrowserFrameEvidence();
+            var events = new Evidence.BrowserEvents(_config.CaptureRuntimeMessages);
+            var renderClock = System.Diagnostics.Stopwatch.StartNew();
             if (!desktop)
             {
-                if (_config.CaptureNetworkIdentity) page.Client.MessageReceived += tls.OnMessage;
+                page.Popup += (_, args) => events.Opened(args.PopupPage.Url);
+                if (_config.CaptureNodeCreationStacks)
+                    await Evidence.NodeCreation.EnableAsync(page.Client);
+                if (_config.CaptureNetworkIdentity)
+                    page.Client.MessageReceived += tls.OnMessage;
                 page.Client.MessageReceived += (_, args) =>
                 {
+                    events.Observe(args.MessageID, args.MessageData);
                     frames.Observe(args.MessageID, args.MessageData);
                     if (args.MessageID != "Page.frameScheduledNavigation" || !args.MessageData.TryGetProperty("reason", out var reason) ||
                         !args.MessageData.TryGetProperty("url", out var target)) return;
@@ -449,7 +525,28 @@ public sealed class PageFetcher
                 rendered.FinalUrl = _normalizer.Normalize(page.Url) ?? page.Url;
             }
 
-            if (desktop) return rendered;
+            if (desktop)
+            {
+                if (rendered.StatusCode is >= 200 and < 300)
+                {
+                    var json = await page.EvaluateFunctionAsync<string>(
+                        "() => {const w=innerWidth,h=innerHeight;const fractions=Array.from(document.querySelectorAll('body *')).slice(0,256).filter(e=>['fixed','sticky'].includes(getComputedStyle(e).position) && e.checkVisibility({visibilityProperty:true,opacityProperty:true})).map(e=>{const b=e.getBoundingClientRect();return Math.max(0,Math.min(w,b.right)-Math.max(0,b.left))*Math.max(0,Math.min(h,b.bottom)-Math.max(0,b.top))/(w*h)});return JSON.stringify({width:w,height:h,maxOverlayFraction:Math.max(0,...fractions)});}"
+                    );
+                    var vp = Evidence.EvidenceRecord.At(
+                        "desktopViewport",
+                        rendered.FinalUrl,
+                        "desktop CSS px; first 256 elements"
+                    );
+                    foreach (
+                        var pair in System.Text.Json.JsonSerializer.Deserialize<
+                            Dictionary<string, double>
+                        >(json)!
+                    )
+                        vp.Put(pair.Key, pair.Value);
+                    rendered.DesktopViewport = vp;
+                }
+                return rendered;
+            }
             lock (rendered.Responses)
             {
                 for (var i = 0; i < rendered.Responses.Count; i++)
@@ -457,9 +554,41 @@ public sealed class PageFetcher
             }
             try
             {
-                var json = await page.EvaluateFunctionAsync<string>(PageExtractor.BrowserScript).ConfigureAwait(false);
+                var json = await page.EvaluateFunctionAsync<string>(
+                        PageExtractor.BrowserScript,
+                        _config.CaptureAssetMetadata
+                    )
+                    .ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(json))
                     rendered.Extracted = PageExtractor.FromJson(json);
+                if (rendered.Extracted?.Evidence is { } document)
+                {
+                    foreach (var record in document.Study)
+                    {
+                        record.Subject = Evidence.EvidenceRecord.Clean(record.Subject);
+                        foreach (var key in record.Values.Keys.ToArray())
+                            record.Values[key] = Evidence.EvidenceRecord.Clean(record.Values[key]);
+                    }
+                    if (_config.CaptureNodeCreationStacks)
+                        document.Study.AddRange(await Evidence.NodeCreation.ReadAsync(page.Client));
+                    document.Study.AddRange(events.Snapshot());
+                    var timing = Evidence.EvidenceRecord.At(
+                        "render",
+                        page.Url,
+                        "mobile navigation to extraction"
+                    );
+                    timing.Put("wallMs", renderClock.Elapsed.TotalMilliseconds);
+                    document.Study.Add(timing);
+                    var scripts = await page.EvaluateFunctionAsync<string[]>(
+                        "() => Array.from(document.querySelectorAll('script[type=\"application/ld+json\"]')).slice(0,8).map(s=>s.textContent.slice(0,65537))"
+                    );
+                    Evidence.PublisherMarkup.ReadScripts(
+                        scripts,
+                        new Uri(page.Url),
+                        "rendered JSON-LD",
+                        document.Study
+                    );
+                }
             }
             catch (Exception ex)
             {
@@ -470,6 +599,18 @@ public sealed class PageFetcher
             {
                 var metrics = await page.MetricsAsync().ConfigureAwait(false);
                 rendered.LayoutDuration = Metric(metrics, "LayoutDuration");
+                if (
+                    metrics.ContainsKey("LayoutDuration") && rendered.Extracted?.Evidence is { } doc
+                )
+                {
+                    var r = Evidence.EvidenceRecord.At(
+                        "render",
+                        page.Url,
+                        "Chrome Performance.getMetrics"
+                    );
+                    r.Put("layoutMs", rendered.LayoutDuration * 1000);
+                    doc.Study.Add(r);
+                }
                 rendered.ScriptDuration = Metric(metrics, "ScriptDuration");
                 rendered.TaskDuration = Metric(metrics, "TaskDuration");
                 rendered.JsHeapUsedSize = (long)Metric(metrics, "JSHeapUsedSize");
@@ -564,6 +705,7 @@ public sealed class PageFetcher
 
         public string FinalUrl { get; set; } = "";
 
+        public Evidence.EvidenceRecord? DesktopViewport { get; set; }
         public ExtractedPage? Extracted { get; set; }
 
         public string Error { get; set; } = "";

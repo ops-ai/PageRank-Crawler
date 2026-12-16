@@ -25,6 +25,11 @@ public sealed class CrawlConfig
 
     // Optional second navigation for device comparisons. Each comparison uses a fresh isolated context.
     public bool CompareDesktopNavigation { get; set; }
+    public bool CaptureRuntimeMessages { get; set; }
+    public bool CaptureNodeCreationStacks { get; set; }
+
+    public bool CaptureAssetMetadata { get; set; }
+    public string? OwnerLocationFile { get; set; }
     public bool RevalidateWithValidators { get; set; }
     public bool CaptureNetworkIdentity { get; set; }
     public string DesktopUserAgent { get; set; } =

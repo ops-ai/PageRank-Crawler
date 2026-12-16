@@ -44,6 +44,8 @@ public sealed class HttpObservation
 
 public sealed class DocumentEvidence
 {
+    public List<Evidence.EvidenceRecord> Study { get; set; } = [];
+
     public string? Language { get; set; }
     public string? Charset { get; set; }
     public string? BaseUri { get; set; }

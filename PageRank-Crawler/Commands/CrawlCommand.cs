@@ -20,6 +20,44 @@ public static class CrawlCommand
         var crawl = await new CrawlRunner(config.Crawl, logger).RunAsync(start, runDirectory, cancellationToken).ConfigureAwait(false);
         var snapshot = new CrawlAnalyzer(config.Crawl).Analyze(crawl, keywords);
 
+        var paths = RunSnapshotStore
+            .List(RunsRoot(config), start.Host)
+            .Where(p =>
+                Path.GetFullPath(Path.GetDirectoryName(p)!) != Path.GetFullPath(runDirectory)
+            )
+            .TakeLast(8);
+        Evidence.PhaseTwoHistory.Apply(snapshot, ReadPrior());
+        IEnumerable<RunSnapshot> ReadPrior()
+        {
+            foreach (var path in paths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                RunSnapshot previous;
+                try
+                {
+                    previous = RunSnapshotStore.Load(path);
+                }
+                catch (Exception ex)
+                    when (ex
+                            is IOException
+                                or System.Text.Json.JsonException
+                                or InvalidDataException
+                    )
+                {
+                    logger.LogWarning(ex, "Skipping unreadable historical snapshot {Path}", path);
+                    var skip = Evidence.EvidenceRecord.At(
+                        "historyGap",
+                        Path.GetFileName(Path.GetDirectoryName(path)) ?? "",
+                        "historical snapshot"
+                    );
+                    skip.Put("reason", ex.GetType().Name);
+                    snapshot.Study.Add(skip);
+                    continue;
+                }
+                yield return previous;
+            }
+        }
+
         try
         {
             await using var store = await Neo4jGraphStore.ConnectAsync(config.Neo4j, cancellationToken).ConfigureAwait(false);

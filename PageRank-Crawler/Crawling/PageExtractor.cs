@@ -44,8 +44,21 @@ public sealed class ExtractedPage
 
 public static class PageExtractor
 {
-    public const string BrowserScript = """
-        () => {
+    private static readonly Lazy<string> BrowserCollector = new(() =>
+    {
+        using var stream = typeof(PageExtractor).Assembly.GetManifestResourceStream(
+            "PhaseTwoBrowser"
+        )!;
+        using var reader = new StreamReader(stream);
+        return BrowserTemplate.Replace(
+            "/* phase two */",
+            reader.ReadToEnd(),
+            StringComparison.Ordinal
+        );
+    });
+    public static string BrowserScript => BrowserCollector.Value;
+    private const string BrowserTemplate = """
+        (inspectPixels = false) => {
           const clean = (value) => (value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
           const regionOf = (el) => {
             let node = el;
@@ -189,7 +202,9 @@ public static class PageExtractor
             if (regions.length === limit) { limited = true; break; }
             regions.push(pair(roles.has(role) ? 'role='+role : el.localName, clean(el.innerText)));
           }
+          /* phase two */
           const evidence = {
+            study,
             namedAnchors: take(document.querySelectorAll("a[name],h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]")).map(e => short(e.id || e.name)),
             dates: take(document.querySelectorAll('time,[itemprop="datePublished"],[itemprop="dateModified"]'))
               .map(e => pair(e.getAttribute('itemprop') || 'time', e.dateTime || e.content || clean(e.innerText))),

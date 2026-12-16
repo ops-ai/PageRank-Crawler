@@ -23,6 +23,14 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
 
         var snapshot = new RunSnapshot
         {
+            PhaseTwoVersion = Evidence.PhaseTwoCatalog.Version,
+            PhaseTwoOptions = new(
+                config.CaptureAssetMetadata,
+                config.CaptureRuntimeMessages,
+                config.CaptureNodeCreationStacks,
+                config.CompareDesktopNavigation,
+                !string.IsNullOrWhiteSpace(config.OwnerLocationFile)
+            ),
             EvidenceVersion = Reporting.MappingCatalog.Version,
             Limits = new(config.MaxPages, config.MaxDepth, config.MaxPerPattern, Crawling.DocumentCollector.Limit, config.CompareDesktopNavigation, config.CaptureNetworkIdentity),
             Host = crawl.Host,
@@ -39,6 +47,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         SiteDiagnostics.Apply(snapshot, crawl.Pages, pages, normalizer);
         CrossPageEvidence.Apply(snapshot, normalizer);
         ContentMeasures.Apply(crawl.Pages, pages);
+        Evidence.PhaseTwoAnalysis.Apply(snapshot, normalizer, config.OwnerLocationFile);
         snapshot.Issues = IssueDetector.Detect(snapshot, keywords, config);
         snapshot.Suggestions = LinkSuggester.Suggest(snapshot);
         IssuePrioritizer.Apply(snapshot);
@@ -63,6 +72,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
     {
         return new SnapshotPage
         {
+            Study = source.Study.ToList(),
             RobotsDecision = source.RobotsDecision,
             Navigation = source.Navigation,
             Http = source.Http,

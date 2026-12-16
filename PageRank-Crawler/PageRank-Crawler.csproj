@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Data/public_suffix_list.dat" LogicalName="PublicSuffixList" />
+    <EmbeddedResource Include="Evidence/browser.js" LogicalName="PhaseTwoBrowser" />
+    <EmbeddedResource Include="../docs/phase-2-mappings.tsv" LogicalName="PhaseTwoMappings" />
     <EmbeddedResource Include="../docs/phase-1-mappings.tsv" LogicalName="PhaseOneMappings" />
     <InternalsVisibleTo Include="PageRank-Crawler.Tests" />
   </ItemGroup>
@@ -18,6 +20,8 @@
     <PackageReference Include="AngleSharp" Version="1.11.1" />
     <PackageReference Include="EPPlus" Version="8.7.3" />
     <PackageReference Include="Google.Apis.SearchConsole.v1" Version="1.78.0.4336" />
+    <PackageReference Include="libphonenumber-csharp" Version="9.0.45" />
+    <PackageReference Include="MetadataExtractor" Version="2.10.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />

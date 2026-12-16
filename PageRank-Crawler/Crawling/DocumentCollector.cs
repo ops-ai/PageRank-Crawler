@@ -89,6 +89,7 @@ internal static class DocumentCollector
             }
             catch (JsonException) { /* Invalid markup cannot establish a breadcrumb. */ }
         }
+        evidence.Study.AddRange(Evidence.PublisherMarkup.Read(doc, baseUri));
         return evidence;
 
         static string Context(INode? node, bool tail)
