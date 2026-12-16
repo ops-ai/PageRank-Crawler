@@ -181,6 +181,14 @@ public static class PageExtractor
             const count = clean(el.innerText).split(' ').filter(Boolean).length;
             weightedSize += count * parseFloat(getComputedStyle(el).fontSize); words += count;
           }
+          const roles = new Set(['banner','complementary','contentinfo','form','main','navigation','region','search']);
+          const regions = [];
+          for (const el of document.querySelectorAll('main,header,footer,nav,article,p,[role]')) {
+            const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
+            if (!roles.has(role) && !el.matches('main,header,footer,nav,article,p')) continue;
+            if (regions.length === limit) { limited = true; break; }
+            regions.push(pair(roles.has(role) ? 'role='+role : el.localName, clean(el.innerText)));
+          }
           const evidence = {
             namedAnchors: take(document.querySelectorAll("a[name],h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]")).map(e => short(e.id || e.name)),
             dates: take(document.querySelectorAll('time,[itemprop="datePublished"],[itemprop="dateModified"]'))
@@ -197,7 +205,7 @@ public static class PageExtractor
             images: take(document.images).map(i => pair(i.currentSrc || i.src,i.alt)),
             alternates: take(document.querySelectorAll('link[hreflang][href]')).map(l => pair(l.hreflang,l.href)),
             languageSpans: take(document.querySelectorAll('[lang]')).map(e => pair(e.lang,clean(e.innerText))),
-            regions: take(document.querySelectorAll('main,header,footer,nav,article,p')).map(e => pair(e.localName,clean(e.innerText))),
+            regions,
             embedded: take(document.querySelectorAll('iframe[src],embed[src],object[data],video[src],source[src]')).map(e => pair(e.localName,httpUrl(e.src || e.data))),
             descriptionCaptureTruncated: Array.from(document.querySelectorAll("meta[name=description]")).some(m => m.content.length > 1024),
             sampleLimitReached: limited

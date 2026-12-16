@@ -74,7 +74,8 @@ internal static class SiteDiagnostics
                 numbers["canonicalGroupIncomingOccurrences"] = group.Occurrences;
                 numbers["canonicalGroupRepeatedOccurrences"] = group.Redundant;
             }
-            foreach (var anchor in anchors)
+            var bothRepresentations = (page.Document.Raw?.Anchors ?? []).Concat(page.Document.Rendered?.Anchors ?? []);
+            foreach (var anchor in bothRepresentations)
             {
                 if (!Uri.TryCreate(anchor.Href, UriKind.Absolute, out var dest)) continue;
                 anchor.SameHost = string.Equals(dest.IdnHost, uri.IdnHost, StringComparison.OrdinalIgnoreCase);

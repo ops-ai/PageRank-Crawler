@@ -348,11 +348,13 @@ public sealed class PageFetcher
             context = await browser.CreateBrowserContextAsync().ConfigureAwait(false);
             var page = await context.NewPageAsync().ConfigureAwait(false);
             var tls = new BrowserTlsEvidence();
+            var frames = new BrowserFrameEvidence();
             if (!desktop)
             {
                 if (_config.CaptureNetworkIdentity) page.Client.MessageReceived += tls.OnMessage;
                 page.Client.MessageReceived += (_, args) =>
                 {
+                    frames.Observe(args.MessageID, args.MessageData);
                     if (args.MessageID != "Page.frameScheduledNavigation" || !args.MessageData.TryGetProperty("reason", out var reason) ||
                         !args.MessageData.TryGetProperty("url", out var target)) return;
                     lock (rendered.Navigations)
@@ -393,9 +395,19 @@ public sealed class PageFetcher
                 {
                     if (rendered.Responses.Count >= DocumentCollector.Limit) rendered.ResponsesCapped = true;
                     if (rendered.Responses.Count < DocumentCollector.Limit)
+                    {
+                        var frame = reply.Frame;
+                        var parentUrl = frame?.ParentFrame?.Url;
+                        var parentOrigin = Uri.TryCreate(parentUrl, UriKind.Absolute, out var parent) && parent.Scheme is "http" or "https"
+                            ? EvidencePrivacy.StripUserInfo(parent.GetLeftPart(UriPartial.Authority)) : null;
                         rendered.Responses.Add(new(DocumentCollector.Short(reply.Url), reply.Request.Method.ToString(), reply.Request.ResourceType.ToString(), (int)reply.Status,
                             Header("location"), Header("content-type"), Header("x-robots-tag"), Header("x-frame-options"),
-                            HttpCapture.FrameAncestors(Header("content-security-policy")), long.TryParse(Header("content-length"), out var bytes) ? bytes : null));
+                            HttpCapture.FrameAncestors(Header("content-security-policy")), long.TryParse(Header("content-length"), out var bytes) ? bytes : null)
+                        {
+                            RequestId = reply.Request.Id, FrameId = frame?.Id, IsMainFrame = frame == null ? null : frame.Id == page.MainFrame.Id,
+                            ParentOrigin = parentOrigin
+                        });
+                    }
                 }
             };
             await page.SetUserAgentAsync(desktop ? _config.DesktopUserAgent : _config.UserAgent).ConfigureAwait(false);
@@ -440,13 +452,8 @@ public sealed class PageFetcher
             if (desktop) return rendered;
             lock (rendered.Responses)
             {
-                var committed = page.Frames.Where(f => f != page.MainFrame).Select(f => f.Url).ToHashSet(StringComparer.Ordinal);
                 for (var i = 0; i < rendered.Responses.Count; i++)
-                {
-                    var item = rendered.Responses[i];
-                    if (item.Kind == "Document" && committed.Contains(item.Url))
-                        rendered.Responses[i] = item with { FrameCommitted = true };
-                }
+                    rendered.Responses[i] = frames.Resolve(rendered.Responses[i]);
             }
             try
             {

@@ -123,13 +123,74 @@ public class MappingEvidenceTests
     {
         const string from = "https://www.example.co.uk/", to = "https://shop.example.co.uk/Upper";
         var crawl = new CrawlResult { StartUrl = from, Pages = [
-            new() { Url = from, StatusCode = 200, Document = new() { Raw = new() }, Links = [new() { From = from, To = to, Count = 2 }] },
+            new() { Url = from, StatusCode = 200, Document = new() { Raw = new() { Anchors = [new() { Href = to }] }, Rendered = new() { Anchors = [new() { Href = to }] } }, Links = [new() { From = from, To = to, Count = 2 }] },
             new() { Url = to, StatusCode = 200, Document = new() { Raw = new() } }
         ] };
         var page = new CrawlAnalyzer(new CrawlConfig()).Analyze(crawl, []).Pages.Single(p => p.Url == to);
+        foreach (var doc in new[] { crawl.Pages[0].Document!.Raw!, crawl.Pages[0].Document!.Rendered! })
+        {
+            Assert.True(Assert.Single(doc.Anchors).SameDomain);
+            Assert.False(doc.Anchors[0].SameHost);
+        }
         Assert.Equal(1, page.Diagnostics!.Measures["minDomainHomeOutdegree"]);
         Assert.Equal(2, page.Diagnostics.Measures["sameDomainIncomingOccurrences"]);
         Assert.Equal(0, page.Diagnostics.Measures["sameHostIncomingOccurrences"]);
+    }
+
+    [Fact]
+    public async Task Raw_breadcrumbs_stay_bounded_and_credentials_do_not_reach_the_saved_snapshot()
+    {
+        var secretUrl = "https://someone:fixture-password@example.com/" + new string('x', 1400);
+        var markup = "<script type='application/ld+json'>" +
+            JsonSerializer.Serialize(new Dictionary<string,object> { ["@type"] = "BreadcrumbList", ["itemListElement"] = new[] { new { item = secretUrl } } }) + "</script>";
+        var raw = PageExtractor.FromHtml(markup, new Uri("https://example.com")).Evidence!;
+        var run = new RunSnapshot { Pages = [new() { Url = "https://example.com/", Document = new() { Raw = raw } }] };
+        var root = Directory.CreateTempSubdirectory("ewc-breadcrumbs-");
+        try
+        {
+            var directory = Path.Combine(root.FullName, "run");
+            await RunSnapshotStore.SaveAsync(run, directory, default);
+            var file = Path.Combine(directory, "snapshot.json");
+            Assert.DoesNotContain("fixture-password", await File.ReadAllTextAsync(file));
+            var value = Assert.Single(RunSnapshotStore.Load(file).Pages[0].Document!.Raw!.BreadcrumbTargets);
+            Assert.StartsWith("https://example.com/", value);
+            Assert.Equal(1024, value.Length);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void Document_commits_require_the_frame_request_and_loader_to_match()
+    {
+        var frames = new BrowserFrameEvidence();
+        void Observe(string name, object data) => frames.Observe(name, JsonSerializer.SerializeToElement(data));
+        Observe("Network.requestWillBeSent",new { type="Document", requestId="nav", frameId="child", loaderId="first" });
+        Observe("Page.frameNavigated",new { frame= new { id="sibling", loaderId="first" } });
+        Observe("Page.frameNavigated",new { frame= new { id="child", loaderId="second" } });
+        var response = new BrowserTransaction("https://example.com/shared","Get","Document",200,null,null,null,null,null)
+            { FrameId="child", RequestId="nav", IsMainFrame=false };
+        Assert.Null(frames.Resolve(response).FrameCommitted);
+        Observe("Page.frameNavigated",new { frame= new { id="child", loaderId="first" } });
+        Assert.True(frames.Resolve(response).FrameCommitted);
+        Assert.Null(frames.Resolve(response with { Status=302 }).FrameCommitted);
+        Assert.Null(frames.Resolve(response with { RequestId="missing" }).FrameCommitted);
+    }
+
+    [Fact]
+    public void Framing_uses_the_direct_parent_and_excludes_main_navigations()
+    {
+        const string root = "https://top.example/", child = "https://assets.example/";
+        var response = new BrowserTransaction(child+"nested","Get","Document",200,null,null,null,"SAMEORIGIN",null)
+            { IsMainFrame=false, ParentOrigin=child };
+        var run = new CrawlResult { StartUrl = root, Pages = [new() { Url=root, StatusCode=200,
+            Document = new() { Raw=new(), BrowserUrl=root, BrowserResponses=[
+                response, response with { Url=root+"redirect", IsMainFrame=true, Status=301 },
+                response with { Url=child+"unknown-parent", ParentOrigin=null }
+            ] } }] };
+        var policies = new CrawlAnalyzer(new CrawlConfig()).Analyze(run, []).Pages[0].Diagnostics!.ResourcePolicies;
+        Assert.Equal(2, policies.Count);
+        Assert.Equal("allow direct parent", policies.Single(p => p.Target.EndsWith("/nested")).Framing);
+        Assert.Null(policies.Single(p => p.Target.EndsWith("/unknown-parent")).Framing);
     }
 
     [Theory]
@@ -187,6 +248,14 @@ public class MappingEvidenceTests
         Assert.Contains("web:page,device",handler.Grains);
         Assert.Contains("web:page,date",handler.Grains);
         Assert.Equal(50, import.TotalImpressions);
+        var summary = GscInsights.KeepCrawledHosts(import, new UrlNormalizer(new Uri("https://example.com/")));
+        Assert.True(summary.PropertyTotalsObserved);
+        Assert.Equal(50, summary.Impressions);
+        Assert.Equal(2, summary.Clicks);
+        Assert.Equal(12, import.Pages.Sum(p => p.Impressions));
+        Assert.Equal(1, import.Pages.Sum(p => p.Clicks));
+        foreach (var (key, path) in new[] { ("clicks", "Gsc.Clicks"), ("impressions", "Gsc.Impressions") })
+            Assert.Equal(path + " | Gsc.PropertyTotalsObserved", MappingCatalog.Rows.Single(r => r.SourceKey == "QualityNavboostCrapsCrapsClickSignals." + key).SnapshotEvidence);
         Assert.Contains(import.Breakdowns, row => row.SearchType == "image" && row.Clicks == 2);
         Assert.Contains(import.Breakdowns, row => row.Dimension == "date" && row.Page == null && row.Impressions == 50);
     }
@@ -233,12 +302,13 @@ public class MappingEvidenceTests
                     """{"inspectionResult":{"indexStatusResult":{"crawledAs":"MOBILE","pageFetchState":"SUCCESSFUL"}}}""", Encoding.UTF8, "application/json") };
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
             var dims = json.RootElement.GetProperty("dimensions").EnumerateArray().Select(d => d.GetString()).ToArray();
-            Grains.Add(json.RootElement.GetProperty("type").GetString() + ":" + string.Join(",", dims));
+            var grain = json.RootElement.GetProperty("type").GetString() + ":" + string.Join(",", dims);
+            Grains.Add(grain);
             var keys = dims.Select(d => d switch {
                 "page" => "https://example.com/", "date" => "2025-01-01", "country" => "usa", "device" => "MOBILE", _ => "wash"
             });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
-                JsonSerializer.Serialize(new { rows = new[] { new { keys, clicks = 2, impressions = 50 } } }), Encoding.UTF8, "application/json") };
+                JsonSerializer.Serialize(new { rows = new[] { new { keys, clicks = grain == "web:page" ? 1 : 2, impressions = grain == "web:page" ? 12 : 50 } } }), Encoding.UTF8, "application/json") };
         }
     }
 }

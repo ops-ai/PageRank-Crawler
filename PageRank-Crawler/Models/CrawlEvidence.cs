@@ -109,7 +109,14 @@ public sealed class AnchorSample
 }
 
 public sealed record ImageOccurrence(string Url, string Alt, string? Caption, string? Context, string? Srcset, bool? Visible, string? Link);
-public sealed record BrowserTransaction(string Url, string Method, string Kind, int Status, string? Location, string? ContentType, string? Robots, string? FrameOptions, string? FrameAncestors, long? DeclaredBytes = null, bool? FrameCommitted = null);
+public sealed record BrowserTransaction(string Url, string Method, string Kind, int Status, string? Location, string? ContentType, string? Robots, string? FrameOptions, string? FrameAncestors, long? DeclaredBytes = null, bool? FrameCommitted = null)
+{
+    public string? RequestId { get; init; }
+    public string? FrameId { get; init; }
+    public string? LoaderId { get; init; }
+    public bool? IsMainFrame { get; init; }
+    public string? ParentOrigin { get; init; }
+}
 public sealed record RobotsDecision(string SourceUrl, DateTimeOffset RetrievedAt, string LoadState, string Agent, string? Rule, bool? Allowed);
 public sealed record ResourceRule(string Url, string Agent, bool Allowed, string Source, DateTimeOffset? RetrievedAt);
 public sealed record RankEdgeShare(string Target, double FoldedWeight, double OutgoingWeight, double Share);
@@ -117,7 +124,7 @@ public sealed record IncomingPhrase(string Text, int SameHostOccurrences, int Sa
 public sealed record Repetition(string Keyword, string Template, int Occurrences, int VisibleTokens, double Fraction);
 public sealed record ImageReference(string Url, int SourceCount, string[] SourceSample);
 public sealed record DeviceNavigation(string Requested, string? Mobile, string? Desktop);
-public sealed record ResourcePolicy(string Source, string Target, string Kind, string? Header, string? Framing);
+public sealed record ResourcePolicy(string Source, string Target, string Kind, string? Header, string? Framing, string? ParentOrigin = null, bool? FrameCommitted = null);
 public sealed record ResourceSample(string Url, string Kind, double DurationMs, long? TransferBytes, long? EncodedBodyBytes, long? DecodedBodyBytes, int? Status);
 public sealed record SectionSample(string Id, int Level, string Heading, string Passage, double HeightPx)
 {

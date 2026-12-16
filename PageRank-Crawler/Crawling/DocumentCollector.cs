@@ -42,11 +42,14 @@ internal static class DocumentCollector
         foreach (var el in doc.QuerySelectorAll("img[src]"))
             Add(evidence.Images, Resolve(el.GetAttribute("src")), el.GetAttribute("alt"));
         foreach (var el in doc.QuerySelectorAll("[lang]")) Add(evidence.LanguageSpans, el.GetAttribute("lang"), null);
-        foreach (var el in doc.QuerySelectorAll("main,header,footer,nav,article,p"))
+        foreach (var el in doc.QuerySelectorAll("main,header,footer,nav,article,p,[role]"))
         {
+            var role = el.GetAttribute("role")?.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.ToLowerInvariant();
+            var landmark = role is "banner" or "complementary" or "contentinfo" or "form" or "main" or "navigation" or "region" or "search";
+            if (!landmark && el.LocalName is not ("main" or "header" or "footer" or "nav" or "article" or "p")) continue;
             var clone = (IElement)el.Clone(true);
             foreach (var hidden in clone.QuerySelectorAll("script,style,noscript,template")) hidden.Remove();
-            Add(evidence.Regions, el.LocalName, clone.TextContent);
+            Add(evidence.Regions, landmark ? "role=" + role : el.LocalName, clone.TextContent);
             if (evidence.Regions.Count >= Limit) { evidence.SampleLimitReached = true; break; }
         }
         foreach (var el in doc.QuerySelectorAll("a[href]"))
@@ -118,7 +121,7 @@ internal static class DocumentCollector
                     if (item.ValueKind == JsonValueKind.Object && !item.TryGetProperty("@id", out item)) continue;
                     if (item.ValueKind != JsonValueKind.String || Resolve(item.GetString()) is not { Length: > 0 } url) continue;
                     if (evidence.BreadcrumbTargets.Count >= Limit) { evidence.SampleLimitReached = true; break; }
-                    evidence.BreadcrumbTargets.Add(url);
+                    evidence.BreadcrumbTargets.Add(Short(url));
                 }
             }
             foreach (var property in node.EnumerateObject()) Visit(property.Value);

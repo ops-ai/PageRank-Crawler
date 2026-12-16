@@ -75,9 +75,12 @@ internal static class CrossPageEvidence
                     var observed = new SnapshotPage { Http = new HttpObservation { ResponseHeaders = new() { ["X-Robots-Tag"] = [reply.Robots] } } };
                     result.ImageDirectives.AddRange(DirectiveEvidence.Read(observed).Select(d => d with { Source = "image HTTP X-Robots-Tag", SubjectUrl = reply.Url }));
                 }
-                if (reply.Kind is "Image" or "Media" || reply.Kind == "Document" && reply.Url != page.Document.BrowserUrl)
-                    result.ResourcePolicies.Add(new(page.Url, reply.Url, reply.Kind, reply.Robots,
-                        reply.Kind == "Document" ? FramePolicy(uri, reply) : null));
+                if (reply.Kind is "Image" or "Media" || reply.Kind == "Document" && reply.IsMainFrame == false)
+                {
+                    var framing = reply.Kind == "Document" && Uri.TryCreate(reply.ParentOrigin, UriKind.Absolute, out var parent)
+                        ? FramePolicy(parent, reply) : null;
+                    result.ResourcePolicies.Add(new(page.Url, reply.Url, reply.Kind, reply.Robots, framing, reply.ParentOrigin, reply.FrameCommitted));
+                }
             }
         }
         foreach (var template in templates)

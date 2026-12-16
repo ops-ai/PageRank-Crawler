@@ -36,6 +36,18 @@ public class EndToEndCrawlTests
         Assert.Contains(root.Document.Rendered.ImageOccurrences, i => i.Alt == "Fixture sign" && i.Visible == true);
         Assert.Contains(root.Diagnostics.ImageDirectives, d => d.Name == "noindex" && d.SubjectUrl!.EndsWith("/sign.svg"));
         Assert.Equal("en", root.Document.Rendered.Language);
+        foreach (var doc in new[] { root.Document.Raw!, root.Document.Rendered })
+        {
+            Assert.Contains(doc.Regions, r => r.Name == "role=navigation" && r.Value.Contains("Fixture landmark"));
+            Assert.Contains(doc.Anchors, a => a.Href.EndsWith("/old") && a.SameHost == true);
+        }
+        var nested = Assert.Single(root.Document.BrowserResponses, r => r.Url.EndsWith("/frame-two"));
+        Assert.False(nested.IsMainFrame);
+        Assert.True(nested.FrameCommitted);
+        Assert.NotNull(nested.FrameId);
+        Assert.NotNull(nested.LoaderId);
+        Assert.Contains(root.Diagnostics.ResourcePolicies, p => p.Target == nested.Url && p.Framing == "allow direct parent");
+        Assert.DoesNotContain(root.Diagnostics.ResourcePolicies, p => p.Target == root.Url);
         Assert.NotNull(root.Http?.BodySha256);
         Assert.Contains(root.Diagnostics.Terms, t => t.Frequency > 0 && t.DocumentFrequency >= 1 && t.Idf >= 1);
         Assert.Contains(root.Diagnostics.IndexableEdges, e => e.Share > 0 && e.Share <= 1);
@@ -141,6 +153,13 @@ public class EndToEndCrawlTests
                             </urlset>
                             """, "application/xml");
                         return;
+                    case "/frame-one":
+                        Html(response, "<iframe src='/frame-two'></iframe>");
+                        return;
+                    case "/frame-two":
+                        response.Headers["X-Frame-Options"] = "SAMEORIGIN";
+                        Html(response, "<p>Nested frame.</p>");
+                        return;
                     case "/sign.svg":
                         response.Headers["X-Robots-Tag"] = "googlebot-image: noindex";
                         Text(response, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'></svg>", "image/svg+xml");
@@ -203,6 +222,7 @@ public class EndToEndCrawlTests
                     default:
                         Html(response, Page("Home", "Home", """
                             <p>Welcome.</p>
+                            <div role="navigation">Fixture landmark</div><iframe src="/frame-one"></iframe>
                             <img width="10" height="10" src="/sign.svg" alt="Fixture sign">
                             <a href="/other-old">Other redirect</a><a href="/target#:~:text=fixture">Fixture fragment</a>
                             <nav>
