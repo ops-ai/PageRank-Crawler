@@ -70,7 +70,7 @@ internal static partial class MerchantImport
                 item,
                 country,
                 language,
-                OptionalImports.UrlKey(url),
+                url.AbsoluteUri,
                 Empty(Get("title")),
                 Empty(Get("description"))
             );
@@ -84,7 +84,7 @@ internal static partial class MerchantImport
 
         var byUrl = pages
             .Where(p => OptionalImports.WebUrl(p.Url) != null)
-            .ToLookup(p => OptionalImports.UrlKey(new Uri(p.Url)), StringComparer.Ordinal);
+            .ToLookup(p => new Uri(p.Url).AbsoluteUri, StringComparer.Ordinal);
         var result = new List<MerchantObservation>();
         foreach (var landing in offers.Values.GroupBy(o => o.Url))
         {
@@ -157,10 +157,18 @@ internal static partial class MerchantImport
             page.FinalUrl.Length > 0
             && (
                 OptionalImports.WebUrl(page.FinalUrl) is not { } final
-                || OptionalImports.UrlKey(final) != landing
+                || final.AbsoluteUri != landing
             )
         )
             return "landing content unavailable";
+        if (
+            new Uri(landing).Fragment.Length > 0
+            && (
+                OptionalImports.WebUrl(page.Document.BrowserUrl) is not { } observed
+                || observed.AbsoluteUri != landing
+            )
+        )
+            return "landing fragment unobserved";
         if (!eligible)
             return "page locale unavailable or different";
         return ambiguous ? "shared URL has ambiguous offer identity" : "matched";

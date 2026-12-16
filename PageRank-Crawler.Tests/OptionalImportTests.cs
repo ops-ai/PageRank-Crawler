@@ -299,6 +299,65 @@ public class OptionalImportTests
     }
 
     [Fact]
+    public void Merchant_fragment_variants_require_an_observed_fragment()
+    {
+        var csv = "1,red,US,en,https://wash.example/offer#red,Monthly Wash,Wash";
+        var plain = Page("/offer");
+        var unmatched = Assert.Single(Merchant(csv, plain));
+        Assert.EndsWith("#red", unmatched.LandingUrl);
+        Assert.Equal("unmatched landing URL", unmatched.Coverage);
+        Assert.Null(unmatched.TitleMatches);
+        var variant = Page("/offer#red");
+        variant.Document!.BrowserUrl = plain.Url;
+        Assert.Null(Assert.Single(Merchant(csv, variant)).TitleMatches);
+        variant.Document.BrowserUrl = variant.Url;
+        Assert.True(Assert.Single(Merchant(csv, variant)).TitleMatches);
+    }
+
+    [Fact]
+    public void Conflicts_only_in_superseded_captures_are_independent_of_file_order()
+    {
+        var run = new RunSnapshot { StartUrl = Origin, Pages = [Page("/store")] };
+        var crux = new[]
+        {
+            Crux("url", Origin + "/store", "PHONE", Lcp, 28),
+            Crux("url", Origin + "/store", "PHONE", Inp, 28),
+            Crux("url", Origin + "/store", "PHONE", Cls, 29),
+        };
+        var rdap = new[]
+        {
+            Rdap(
+                "wash.example",
+                Event("registration", "2000-01-01T00:00:00Z"),
+                "2024-01-01T00:00:00Z"
+            ),
+            Rdap(
+                "wash.example",
+                Event("registration", "2001-01-01T00:00:00Z"),
+                "2024-01-01T00:00:00Z"
+            ),
+            Rdap("wash.example", Event("reregistration", "2025-01-01T00:00:00Z")),
+        };
+        foreach (var i in new[] { 0, 1, 2 })
+        foreach (var j in new[] { 0, 1, 2 }.Where(x => x != i))
+        {
+            int k = 3 - i - j;
+            Assert.Equal(
+                0.08m,
+                Assert.Single(CruxImport.Read([crux[i], crux[j], crux[k]], run.Pages)).ClsP75
+            );
+            Assert.Equal(
+                10,
+                Assert.Single(RdapImport.Read([rdap[i], rdap[j], rdap[k]], run)).RegistryAgeDays
+            );
+        }
+        foreach (var records in new[] { new[] { rdap[0], rdap[1] }, new[] { rdap[1], rdap[0] } })
+            Assert.Throws<InvalidDataException>(() => RdapImport.Read(records, run));
+        foreach (var records in new[] { new[] { crux[0], crux[1] }, new[] { crux[1], crux[0] } })
+            Assert.Throws<InvalidDataException>(() => CruxImport.Read(records, run.Pages));
+    }
+
+    [Fact]
     public async Task All_eleven_fields_survive_the_snapshot_and_export_with_counts()
     {
         var dir = Directory.CreateTempSubdirectory("crawler-import-test-");
@@ -358,7 +417,14 @@ public class OptionalImportTests
             ExcelReport.Write(saved, file);
             using var book = new ExcelPackage(new FileInfo(file));
             Assert.Equal(12, book.Workbook.Worksheets["Phase 3 Fields"].Dimension.End.Row);
-            Assert.Equal(3, book.Workbook.Worksheets["CrUX Observations"].Dimension.End.Row);
+            var cruxSheet = book.Workbook.Worksheets["CrUX Observations"];
+            Assert.Equal(3, cruxSheet.Dimension.End.Row);
+            Assert.Equal("2024-02-02", cruxSheet.Cells["E2"].Text);
+            Assert.Equal("2024-02-29", cruxSheet.Cells["F2"].Text);
+            Assert.Equal(
+                "2025-01-11T00:00:00.0000000+00:00",
+                book.Workbook.Worksheets["Registry Events"].Cells["C2"].Text
+            );
             Assert.Equal(2, book.Workbook.Worksheets["Registry Events"].Dimension.End.Row);
             Assert.Equal(2, book.Workbook.Worksheets["Merchant Offers"].Dimension.End.Row);
             OptionalImports.Apply(run, new());

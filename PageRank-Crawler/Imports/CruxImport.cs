@@ -13,6 +13,7 @@ internal static class CruxImport
     {
         var records =
             new Dictionary<(string Scope, string Subject, string Device), CruxObservation>();
+        var conflicts = new HashSet<(string Scope, string Subject, string Device)>();
         foreach (var response in input)
         {
             if (
@@ -94,14 +95,21 @@ internal static class CruxImport
                 {
                     if (prior.PeriodEnd > end)
                         return;
-                    if (prior.PeriodEnd == end && observation != prior)
-                        throw new InvalidDataException(
-                            "Conflicting CrUX records for the same subject, device and period end."
-                        );
+                    if (prior.PeriodEnd == end)
+                    {
+                        if (observation != prior)
+                            conflicts.Add(id);
+                        return;
+                    }
+                    conflicts.Remove(id);
                 }
                 records[id] = observation;
             }
         }
+        if (conflicts.Count > 0)
+            throw new InvalidDataException(
+                "Conflicting CrUX records for the latest period end of a subject and device."
+            );
         var result = new List<CruxObservation>();
         foreach (var page in pages)
         {

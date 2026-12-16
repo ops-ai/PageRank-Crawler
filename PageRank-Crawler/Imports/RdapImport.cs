@@ -15,6 +15,7 @@ internal static class RdapImport
         var site = OptionalImports.WebUrl(run.StartUrl);
         var domain = site == null ? null : DomainNames.RegistrationDomain(site.IdnHost);
         RegistrationObservation? newest = null;
+        bool conflictingLatest = false;
         foreach (var entry in input)
         {
             var response = entry.Property("response");
@@ -94,12 +95,16 @@ internal static class RdapImport
                 encoded,
                 coverage
             );
-            if (newest?.RetrievedAt == retrieved && newest != current)
-                throw new InvalidDataException(
-                    "Conflicting RDAP captures at the same retrieval time."
-                );
+            if (newest?.RetrievedAt == retrieved)
+                conflictingLatest |= newest != current;
+            else
+                conflictingLatest = false;
             newest = current;
         }
+        if (conflictingLatest)
+            throw new InvalidDataException(
+                "Conflicting RDAP captures at the latest retrieval time."
+            );
         return newest == null ? [] : [newest];
     }
 
