@@ -1,0 +1,198 @@
+using System.Text.RegularExpressions;
+using PageRank_Crawler.Models;
+using PageRank_Crawler.Visibility;
+
+namespace PageRank_Crawler.Reporting;
+
+public sealed record RepairCandidate(string Url, string Label, string Reason, string Verification);
+
+public sealed class RepairAdvisor
+{
+    private sealed record Address(string Brand, string City, string Number, string Street)
+    {
+        public (string Brand, string City, string Street) Route => (Brand, City, Street);
+    }
+    private sealed record Profile(string Url, string Store, string Id, string? Warning);
+    private sealed record Destination(SnapshotPage Page, Address? Address, bool Privacy);
+
+    private readonly string host;
+    private readonly ILookup<string, Profile> profiles;
+    private readonly ILookup<string, SnapshotLink> links;
+    private readonly ILookup<(string, string, string), Destination> byStreet;
+    private readonly ILookup<string, Destination> byStore;
+    private readonly Destination[] policies;
+
+    internal RepairAdvisor(RunSnapshot run)
+    {
+        host = Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var start) ? start.Host : run.Host;
+        profiles = (run.Visibility?.Findings ?? []).Select(ReadProfile).OfType<Profile>()
+            .ToLookup(p => p.Url, StringComparer.Ordinal);
+        links = run.Links.Where(l => !l.External && !l.Nofollow && Internal(l.From))
+            .ToLookup(l => l.To, StringComparer.Ordinal);
+        var destinations = run.Pages.Where(p => p.StatusCode == 200 && !p.GscOnly && Internal(p.Url)
+                && p.Redirects.Count == 0 && (p.FinalUrl.Length == 0 || p.FinalUrl == p.Url)
+                && p.IndexableReason != "redirect"
+                && (string.IsNullOrEmpty(p.Document?.BrowserUrl) || p.Document.BrowserUrl == p.Url))
+            .Select(p => new Destination(p, Parse(p.Url), PrivacyPage(p.Url)))
+            .ToArray();
+        byStreet = destinations.Where(d => d.Address != null).ToLookup(d => d.Address!.Route);
+        byStore = destinations.SelectMany(d => profiles[d.Page.Url].Select(p => (p.Store, Destination: d)))
+            .ToLookup(pair => pair.Store, pair => pair.Destination, StringComparer.Ordinal);
+        policies = destinations.Where(d => d.Privacy).ToArray();
+    }
+
+    public static IReadOnlyList<RepairCandidate> Suggest(RunSnapshot run, Finding finding) =>
+        new RepairAdvisor(run).Suggest(finding);
+
+    internal IReadOnlyList<RepairCandidate> Suggest(Finding finding)
+    {
+        var target = finding.Subject;
+        if (finding.List != WorkList.Fix || finding.Family != "error-with-inbound-links" || !Internal(target))
+            return [];
+        var address = Parse(target);
+        var policy = PrivacyPage(target);
+        var original = profiles[target].ToArray();
+        var result = new List<RepairCandidate>();
+        var options = original.SelectMany(p => byStore[p.Store])
+            .Concat(address == null ? [] : byStreet[address.Route])
+            .Concat(policy ? policies : []);
+        foreach (var candidate in options.DistinctBy(d => d.Page.Url).OrderBy(d => d.Page.Url, StringComparer.Ordinal))
+        {
+            var url = candidate.Page.Url;
+            if (url == target) continue;
+            if (policy && candidate.Privacy)
+            {
+                result.Add(new(url, "Verify policy", "HTTP 200. The path also names a privacy policy or notice.",
+                    "Ask the content owner which privacy policy applies."));
+                continue;
+            }
+
+            var current = profiles[url].ToArray();
+            var identities = original.Concat(current).Select(p => (p.Store, p.Id)).Distinct().Count();
+            bool sameId = original.Length > 0 && current.Length > 0 && identities == 1;
+            result.Add(Qualify(candidate, address, sameId, identities > 1, original.Concat(current)));
+        }
+        return result;
+    }
+
+    private RepairCandidate Qualify(Destination destination, Address? failed, bool sameId,
+        bool identityConflict, IEnumerable<Profile> observations)
+    {
+        var page = destination.Page;
+        var actual = destination.Address;
+        var facts = new List<string>();
+        var conflicts = new List<string>();
+        if (identityConflict) conflicts.Add("Store identity conflicts across the profile records.");
+        if (sameId) facts.Add("Store and profile IDs agree.");
+        if (failed != null && actual != null)
+        {
+            if (failed.Number != actual.Number)
+                conflicts.Add($"Street numbers differ ({failed.Number} on the failed path and {actual.Number} on this page).");
+            if (failed.Route != actual.Route)
+                conflicts.Add("The brand, city or street differs between paths.");
+            else facts.Add("Brand, city and street agree in the paths.");
+        }
+
+        var reference = failed ?? actual;
+        var supported = false;
+        if (reference != null)
+        {
+            var street = $"{reference.Number} {reference.Street}";
+            foreach (var (line, city) in Addresses(page).Distinct())
+            {
+                if (Normalize(line) == street && (city.Length == 0 || Normalize(city) == reference.City))
+                {
+                    supported = true;
+                    facts.Add($"The structured address agrees ({line} {city}).");
+                }
+                else conflicts.Add($"Check the structured address ({line} {city}).");
+            }
+            foreach (var link in links[page.Url].Where(l => l.From != page.Url).DistinctBy(l => l.AnchorText))
+            {
+                var anchor = Normalize(link.AnchorText);
+                if (anchor == street)
+                {
+                    supported = true;
+                    facts.Add($"The directory link reads “{link.AnchorText}” on {link.From}.");
+                }
+                else if (anchor.Split(' ', 2) is [var number, var name] && number.All(char.IsAsciiDigit)
+                    && name == reference.Street)
+                    conflicts.Add($"The link on {link.From} says “{link.AnchorText}”.");
+            }
+        }
+        var headings = (page.Document?.Rendered?.Headings ?? [])
+            .Concat(page.Document?.Raw?.Headings ?? []).Select(h => h.Value).Append(page.H1).Append(page.Title);
+        var warnings = observations.Select(p => p.Warning).OfType<string>()
+            .Concat(headings.Select(s => Regex.Match(s,
+                @"\b(?:coming soon|opening soon|(?:temporarily |permanently )?closed|inactive)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).Where(m => m.Success)
+                .Select(m => $"Page says “{m.Value}”."))
+            .Distinct().ToList();
+        var reason = string.Join(" ", conflicts.Concat(warnings).Append("HTTP 200.").Concat(facts));
+        if (conflicts.Count > 0)
+            return new(page.Url, "Verify address", reason, "Confirm store identity, address and opening status before editing.");
+        if (warnings.Count > 0)
+            return new(page.Url, "Verify status", reason, "Confirm opening status with the store before editing.");
+        if (sameId || supported)
+            return new(page.Url, "Strong match", reason, "Confirm the store and test the link before publishing.");
+        return new(page.Url, "Verify address", reason, "Verify the address independently before editing.");
+    }
+
+    private static IEnumerable<(string Street, string City)> Addresses(SnapshotPage page)
+    {
+        var records = page.Study.Concat(page.Document?.Rendered?.Study ?? [])
+            .Concat(page.Document?.Raw?.Study ?? []);
+        foreach (var row in records.Where(r => r.Kind is "address" or "schema.PostalAddress"))
+        {
+            var street = row.Values.GetValueOrDefault("street") ?? row.Values.GetValueOrDefault("streetAddress");
+            var city = row.Values.GetValueOrDefault("locality") ?? row.Values.GetValueOrDefault("addressLocality");
+            if (!string.IsNullOrWhiteSpace(street)) yield return (street, city ?? "");
+        }
+    }
+
+    // StoreChecks emits check 2 from the dated join of a roster store and profile.
+    // A missing-input row can still carry an explicit adverse profile status.
+    private static Profile? ReadProfile(VisibilityFinding row)
+    {
+        if (row.Check is not (2 or 3) || row.ObservedAt == default || string.IsNullOrWhiteSpace(row.Source)
+            || row.Subject.Split(" | ") is not [var store, var id, var url]
+            || string.IsNullOrWhiteSpace(store) || string.IsNullOrWhiteSpace(id) || id == "profile unassigned"
+            || !row.Evidence.StartsWith("Profile status ", StringComparison.OrdinalIgnoreCase)) return null;
+        var status = Normalize(row.Evidence["Profile status ".Length..].Split(';')[0]);
+        if (status is "" or "unknown") return null;
+        var warning = status != "open" ? $"Profile status is {status}."
+            : row.Check == 2 && row.Outcome == VisibilityReport.Discrepancy
+                ? "Profile and expected opening status disagree." : null;
+        return new(url, store, id, warning);
+    }
+
+    private bool Internal(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 && uri.IsDefaultPort
+        && uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase);
+
+    private static bool PrivacyPage(string url)
+    {
+        var words = Normalize(Uri.UnescapeDataString(new Uri(url).Segments.Last())).Split(' ');
+        return words.Contains("privacy") && (words.Contains("policy") || words.Contains("notice"));
+    }
+
+    private static Address? Parse(string url)
+    {
+        var parts = new Uri(url).AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return null;
+        var words = Normalize(Uri.UnescapeDataString(parts[^1])).Split(' ');
+        var number = Array.FindIndex(words, w => w.Length > 0 && w.All(char.IsAsciiDigit));
+        if (number < 1 || number >= words.Length - 1) return null;
+        return new(parts[^2].ToLowerInvariant(), string.Join(" ", words[..number]), words[number],
+            string.Join(" ", words[(number + 1)..]));
+    }
+
+    private static string Normalize(string value) =>
+        string.Join(" ", Regex.Matches(value.ToLowerInvariant(), @"[\p{L}\p{N}]+").Select(m => m.Value switch
+        {
+            "n" => "north", "s" => "south", "w" => "west", "e" => "east",
+            "st" => "street", "ave" => "avenue", "rd" => "road", "dr" => "drive",
+            "blvd" => "boulevard", "ln" => "lane", "pkwy" => "parkway", "hwy" => "highway",
+            _ => m.Value
+        }));
+}
