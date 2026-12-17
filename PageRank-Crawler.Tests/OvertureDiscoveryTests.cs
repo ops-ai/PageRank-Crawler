@@ -87,11 +87,23 @@ public sealed class OvertureDiscoveryTests : IDisposable
             5, root, false, default);
         Assert.Contains("cached", note);
         Assert.Contains("Skipped 2", note);
-        Assert.Equal(3, areas.Count);
-        var first = Assert.Single(areas, a => a.City == "Columbus");
+        Assert.Contains("3 nearby neighborhoods", note);
+        Assert.Equal(4, areas.Count);
+        var aliases = areas.Where(a => a.City == "Columbus").Select(a => a.Id).ToArray();
+        Assert.Equal(["overture:00000000-0000-0000-0000-000000000001",
+            "overture:00000000-0000-0000-0000-000000000003"], aliases);
+        var merged = NeighborhoodInputs.Load(null, discovered: areas).Areas;
+        Assert.Equal(3, merged.Count);
+        var first = Assert.Single(merged, a => a.City == "Columbus");
         Assert.Equal("North", first.Name);
         Assert.True(first.CoordinateConflict);
         Assert.Contains("000000000003", first.Source);
+        var inventory = Path.Combine(root, "inventory.json");
+        File.WriteAllText(inventory, JsonSerializer.Serialize(new { version = 1, selected = new[] { aliases[1] } }));
+        Assert.True(Assert.Single(NeighborhoodInputs.Load(inventory, discovered: areas).Areas,
+            a => a.City == "Columbus").Selected);
+        File.WriteAllText(inventory, JsonSerializer.Serialize(new { version = 1, excluded = new[] { aliases[1] } }));
+        Assert.DoesNotContain(NeighborhoodInputs.Load(inventory, discovered: areas).Areas, a => a.City == "Columbus");
         var west = Assert.Single(areas, a => a.Name == "West");
         Assert.True(west.Imported);
         Assert.False(west.CoordinateConflict);

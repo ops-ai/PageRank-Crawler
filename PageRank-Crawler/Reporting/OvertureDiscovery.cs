@@ -102,18 +102,10 @@ internal static class OvertureDiscovery
         var unique = nearby.Distinct().OrderBy(a => a.Id, StringComparer.Ordinal).ToList();
         if (unique.DistinctBy(a => a.Id).Count() != unique.Count)
             throw new InvalidDataException("Conflicting Overture division IDs.");
-        var areas = unique.GroupBy(a => (a.Country, a.Region, City: NeighborhoodInputs.Normalize(a.City),
-            Name: NeighborhoodInputs.Normalize(a.Name))).Select(group =>
-        {
-            var first = group.First();
-            return first with
-            {
-                Source = group.Count() == 1 ? first.Source : string.Join(" | ", group.Select(a =>
-                    FormattableString.Invariant($"{a.Source} ({a.Latitude}, {a.Longitude})"))),
-                CoordinateConflict = group.Any(a => a.Latitude != first.Latitude || a.Longitude != first.Longitude)
-            };
-        }).ToArray();
-        return (areas, $"Overture Maps Foundation divisions {release.Version} ({status}). {areas.Length} nearby neighborhoods " +
+        // Resolve aliases only after inventory selection and exclusions can address each division ID.
+        var count = unique.DistinctBy(a => (a.Country, a.Region, NeighborhoodInputs.Normalize(a.City),
+            NeighborhoodInputs.Normalize(a.Name))).Count();
+        return (unique, $"Overture Maps Foundation divisions {release.Version} ({status}). {count} nearby neighborhoods " +
             $"and microhoods. Skipped {unresolved} nearby records with missing or ambiguous identity or locality. " +
             "© OpenStreetMap contributors (ODbL), geoBoundaries, Esri Community Maps contributors and LINZ (CC BY 4.0). " +
             "https://docs.overturemaps.org/attribution/#divisions");
