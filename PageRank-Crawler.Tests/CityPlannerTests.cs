@@ -101,6 +101,46 @@ public sealed class CityPlannerTests
         Assert.Empty(Assert.Single(plans, p => p.Market.Region == "ON").Directories);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Organization_markup_does_not_hide_a_directory_or_turn_held_branches_into_sources(bool withAddress)
+    {
+        var run = ReportFixtures.Run();
+        var branch = Branch("1");
+        var directory = Page("dir", "Oak Hill Locations");
+        var owned = Page("owned", "Oak Hill Locations");
+        var held = Branch("closed");
+        held.H1 = "Temporarily closed";
+        foreach (var page in new[] { directory, owned, held })
+        {
+            PublisherAnalysis.Analyze(page, new(), [EvidenceRecord.At("schema.Organization", "org", "raw")], null);
+            run.Links.Add(new() { From = page.Url, To = branch.Url });
+        }
+        if (withAddress) directory.Study.Add(Address("Corporate address", "Port", "NS", "CA"));
+        owned.Study.Add(new() { Kind = "owner", Values = new() { ["locationId"] = "A", ["active"] = "false" } });
+        run.Pages.AddRange([branch, directory, owned, held]);
+
+        var plan = Assert.Single(CityPlanner.Build(run, Sites(run)));
+        Assert.Equal(branch.Url, Assert.Single(plan.Locations).Url);
+        Assert.Same(directory, Assert.Single(plan.Directories));
+        Assert.Equal("Existing", Assert.Single(plan.Links).Status);
+    }
+
+    [Fact]
+    public void Closure_news_is_possible_local_coverage_only_even_with_outgoing_links()
+    {
+        var run = ReportFixtures.Run();
+        var news = Page("news", "Company closes two stores in Oak Hill, NS");
+        run.Pages.AddRange([Branch("1"), news]);
+        run.Links.Add(new() { From = news.Url, To = run.StartUrl });
+
+        var plan = Assert.Single(CityPlanner.Build(run, Sites(run)));
+        Assert.Empty(plan.Directories);
+        Assert.Same(news, Assert.Single(plan.LocalPages));
+        Assert.Equal("Unknown", Assert.Single(plan.Links).Status);
+    }
+
     [Fact]
     public void Disambiguates_countries_and_keeps_possible_local_pages_separate_from_directories()
     {

@@ -16,7 +16,7 @@ internal static class CityPlanner
             .ToLookup(t => t.name, t => t.Key);
         var pages = run.Pages.ToDictionary(p => p.Url);
         var links = NeighborhoodPlanner.ResolveLinks(run, pages).ToLookup(e => e.From);
-        var singles = sites.Where(s => !s.Reason.Contains("Directory or multiple businesses") || s.LocationId != null)
+        var singles = sites.Where(s => !s.CanBeDirectory)
             .Select(s => s.Url).ToHashSet();
         var coverage = run.Pages.Where(p => !singles.Contains(p.Url) && !p.GscOnly && p.StatusCode == 200 &&
                 p.Indexable && !p.CanonicalDiffers && (p.Canonical == "" || p.Canonical == p.Url) &&
@@ -56,17 +56,20 @@ internal static class CityPlanner
         bool directory = false;
         foreach (var part in parts)
         {
-            var label = Regex.Replace(part, $@"^(?:.* )?{noun} (?:IN )?| {noun}$", "");
+            // Only a leading or trailing directory label qualifies. Prose ending
+            // in "stores in <city>" can describe an announcement or closure.
+            var label = Regex.Replace(part, $@"^{noun} (?:IN )?| {noun}$", "");
+            var directoryLabel = label != part;
             if (Regex.IsMatch(part, $"^{noun}$")) directory = true;
             // A local title can indicate existing coverage, even without directory evidence.
             // Only directory pages are sources for link recommendations.
-            if (label == part && !markets.Contains(label))
+            if (!directoryLabel && !markets.Contains(label))
             {
                 var at = part.LastIndexOf(" IN ", StringComparison.Ordinal);
                 if (at >= 0) label = part[(at + 4)..];
             }
             if (!markets.Contains(label)) continue;
-            if (label != part && Regex.IsMatch(part, $@"(?:^| ){noun}(?: |$)")) directory = true;
+            if (directoryLabel) directory = true;
             if (matches == null) matches = markets[label].ToHashSet();
             else matches.IntersectWith(markets[label]);
         }

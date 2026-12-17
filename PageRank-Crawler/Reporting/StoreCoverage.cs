@@ -13,6 +13,7 @@ internal sealed record StoreSite(string Id, string Brand, string Url, string Add
     double? Longitude, bool Eligible, string Reason, string Source, DateTimeOffset? ObservedAt)
 {
     public CityMarket? Market { get; init; }
+    public bool CanBeDirectory { get; init; }
     // Keep site-wide holds separate from page-only failures such as absent coordinates.
     public string? LocationId { get; init; }
     public string[] StatusHolds { get; init; } = [];
@@ -40,6 +41,7 @@ internal static class StoreCoverage
         public string Address => string.Join(" | ", Addresses.Values);
         public (double Lat, double Lng)? Point;
         public CityMarket? Market;
+        public bool CanBeDirectory;
         public string Failure = "";
         public string Id => Ids.Count == 1 ? Ids.Single() : Url;
     }
@@ -140,6 +142,8 @@ internal static class StoreCoverage
                     reason == "", reason, sources, date == default(DateTimeOffset) ? null : date)
                 {
                     Market = row.Market,
+                    // Canonical joins may have supplied a branch identity after ReadPage.
+                    CanBeDirectory = row.CanBeDirectory && row.Ids.Count == 0 && holds.Length == 0 && statuses.Length == 0,
                     LocationId = row.Ids.Count == 1 && !rows.ContainsKey(row.Id) ? row.Id : null,
                     StatusHolds = statuses,
                     IdentityHolds = holds
@@ -248,6 +252,8 @@ internal static class StoreCoverage
         var streets = addresses.Select(a => string.Join(", ", new[] { "street", "locality", "region", "postalCode", "countryCode" }
             .Select(key => Value(a, key)).Where(s => s != ""))).Where(s => s != "")
             .DistinctBy(s => cities ? NeighborhoodInputs.Normalize(s) : s, StringComparer.OrdinalIgnoreCase).ToArray();
+        bool UnownedPage() => owners.Count == 0 && row.Ids.Count == 0 &&
+            run.Visibility?.StoreUrls.Contains(row.Url) != true && !PageStatus(page).Any();
         if (cities && row.Ids.Count == 0 && locations.Count > 0)
         {
             // PublisherAnalysis also emits a location for a corporate Organization.
@@ -257,13 +263,15 @@ internal static class StoreCoverage
             if (locations.All(l => organizations.Contains(l.Subject)))
             {
                 row.Market = null;
-                row.Failure = "Organization address only";
+                row.CanBeDirectory = UnownedPage();
+                row.Failure = addresses.Count == 0 ? "Organization markup only" : "Organization address only";
                 return;
             }
         }
         if (names.Length > 1 || streets.Length > 1)
         {
             row.Market = null;
+            row.CanBeDirectory = cities && UnownedPage();
             row.Failure = "Directory or multiple businesses" + (marketFailure == "" ? "" : "; " + marketFailure);
             return;
         }
