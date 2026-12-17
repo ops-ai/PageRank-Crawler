@@ -229,17 +229,50 @@ public class FindingBuilderTests
         Assert.Contains(group.Evidence, e => e.Value == run.Issues[0].Detail && e.Limit.Length > 0);
     }
 
-    [Fact]
-    public void Unknown_page_performance_cannot_claim_measured_zero()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(null)]
+    public void Unknown_page_performance_cannot_claim_measured_zero(bool? hasRow)
     {
         var run = Run();
-        run.Issues.Add(new() { Code = "high-pagerank-low-impressions", Url = Site, Detail = "0 impressions" });
-        run.Pages.Add(new() { Url = Site, HasSearchPerformanceRow = false });
-        var group = Assert.Single(FindingBuilder.Build(run));
-        Assert.Contains("unavailable", group.Reason);
-        Assert.Contains("Search Console", group.Action);
-        Assert.Null(group.Evidence.Single().ObservedAt);
+        var issue = new Issue { Code = "high-pagerank-low-impressions", Url = Site, Detail = "0 impressions" };
+        run.Issues.Add(issue);
+        run.Pages.Add(new() { Url = Site, HasSearchPerformanceRow = hasRow });
+
+        Assert.Empty(FindingBuilder.Build(run));
+        Assert.Same(issue, Assert.Single(run.Issues));
+        Assert.Equal("0 impressions", issue.Detail);
+
         run.Pages[0].HasSearchPerformanceRow = true;
-        Assert.Empty(Assert.Single(FindingBuilder.Build(run)).Evidence.Single().Limit);
+        var group = Assert.Single(FindingBuilder.Build(run));
+        Assert.Equal(WorkList.Review, group.List);
+        Assert.Same(issue, Assert.Single(group.Issues));
+        var row = Assert.Single(group.Evidence);
+        Assert.Equal("0 impressions", row.Value);
+        Assert.Null(row.ObservedAt);
+        Assert.Empty(row.Limit);
+    }
+
+    [Theory]
+    [InlineData("Video indexed, previously not indexed", false)]
+    [InlineData("Previously ineligible", false)]
+    [InlineData("Video not eligible", true)]
+    [InlineData("Video is not indexed.", true)]
+    [InlineData("Ineligible", true)]
+    public void Only_unambiguous_current_video_failures_are_actionable(string decision, bool actionable)
+    {
+        var run = Run();
+        var report = run.Visibility = new VisibilityReport();
+        report.Add(14, Site, run.CrawledAt, VisibilityReport.Confirmed, "owner", decision);
+        var groups = FindingBuilder.Build(run);
+        if (actionable)
+        {
+            var group = Assert.Single(groups);
+            Assert.Equal(WorkList.Review, group.List);
+            Assert.Equal(decision, Assert.Single(group.Evidence).Value);
+        }
+        else
+            Assert.Empty(groups);
+        Assert.Equal(decision, Assert.Single(report.Findings).Evidence);
     }
 }

@@ -61,9 +61,6 @@ public static class IssueGuide
             },
             "missing-h1" => ("Should the visible page heading be marked up as an H1?", reason),
             "missing-meta-description" => ("Would a tailored search snippet help visitors choose these pages?", reason),
-            "high-pagerank-low-impressions" when page?.HasSearchPerformanceRow != true =>
-                ("Check Search Console coverage before assessing this page.",
-                    "A verified performance row is unavailable. Impression count is unknown."),
             "near-duplicate" => ("Do these pages serve distinct searches or should they be consolidated?", reason),
             "keyword-without-page" => ("Should these terms be tracked for this site?", reason),
             "query-missing-from-keywords" => ("Which search queries should be added to the keyword list?", reason),

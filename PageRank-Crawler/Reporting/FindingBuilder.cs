@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Visibility;
 
@@ -37,6 +38,11 @@ public static class FindingBuilder
         foreach (var ((family, subject), issues) in groups)
         {
             var page = pages.GetValueOrDefault(issues[0].Url);
+            // GscInsights also emits this raw issue for pages without a performance row.
+            // Retain it in run.Issues for coverage, but require a measurement for review.
+            if (family == "high-pagerank-low-impressions" && page?.HasSearchPerformanceRow != true)
+                continue;
+
             var (action, reason) = IssueGuide.Decision(family, subject, issues, page);
             var list = WorkList.Review;
             IReadOnlyList<FindingEvidence> evidence;
@@ -265,9 +271,10 @@ public static class FindingBuilder
         if (finding.Outcome == VisibilityReport.Discrepancy) return true;
         if (finding.Outcome != VisibilityReport.Confirmed) return false;
         // StoreChecks emits confirmations only for duplicates, restrictions and suspensions.
-        // Owner-supplied video decisions are free text and may instead confirm success.
-        return finding.Check is 3 or 6 or 7 || finding.Check == 14 &&
-            (finding.Evidence.Contains("not indexed", StringComparison.OrdinalIgnoreCase)
-             || finding.Evidence.Contains("ineligible", StringComparison.OrdinalIgnoreCase));
+        // A free-text history may mention an earlier failure. Only accept a complete status.
+        return finding.Check is 3 or 6 or 7 || finding.Check == 14 && Regex.IsMatch(
+            finding.Evidence.Trim(),
+            @"\A(?:video\s+(?:is\s+)?)?(?:not\s+indexed|not\s+eligible|ineligible)\.?\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     }
 }
