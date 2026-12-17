@@ -94,7 +94,7 @@ internal static class NeighborhoodSheets
         queryPages?.Finish();
     }
 
-    private sealed class Section(int limit, Func<int, ExcelWorksheet> create)
+    internal sealed class Section(int limit, Func<int, ExcelWorksheet> create)
     {
         private ExcelWorksheet sheet = create(0);
         private int index;
@@ -118,10 +118,14 @@ internal static class NeighborhoodSheets
     }
 
     private static ExcelWorksheet Start(ExcelPackage package, string name, string note,
+        params (string Label, int Width)[] columns) =>
+        Start(package, name, note, "Area", name.StartsWith(Areas, StringComparison.Ordinal), columns);
+
+    internal static ExcelWorksheet Start(ExcelPackage package, string name, string note, string key, bool summary,
         params (string Label, int Width)[] columns)
     {
         var sheet = package.Workbook.Worksheets.Add(name);
-        sheet.TabColor = name.StartsWith(Areas, StringComparison.Ordinal) ? Teal : Navy;
+        sheet.TabColor = summary ? Teal : Navy;
         sheet.Cells["A1:B1"].Merge = true;
         sheet.Cells["A1"].Value = name;
         Heading(sheet.Cells["A1:B1"], sheet.TabColor, 15);
@@ -129,7 +133,9 @@ internal static class NeighborhoodSheets
         sheet.Row(1).Height = 32;
         sheet.Cells["A2:E2"].Merge = sheet.Cells["A3:E3"].Merge = true;
         sheet.Cells["A2"].Value = note;
-        sheet.Cells["A3"].Value = "If a destination is hidden, clear filters and find the area ID.";
+        sheet.Cells["A3"].Value = key == "City"
+            ? "Clear filters to follow links. Match the city, region and country across sheets."
+            : "If a destination is hidden, clear filters and find the area ID.";
         sheet.Cells["A2:E3"].Style.WrapText = true;
         sheet.Row(2).Height = 34;
         sheet.Row(3).Height = 24;
@@ -138,13 +144,13 @@ internal static class NeighborhoodSheets
             sheet.Column(i + 1).Width = columns[i].Width;
             sheet.Cells[Header, i + 1].Value = columns[i].Label;
         }
-        sheet.Cells[Header, columns.Length + 1].Value = "Area key";
+        sheet.Cells[Header, columns.Length + 1].Value = key + " key";
         sheet.Column(columns.Length + 1).Hidden = true;
         return sheet;
     }
 
     // Use a numeric key per unique area ID. MATCH otherwise interprets wildcards and ignores case.
-    private static void Link(ExcelWorksheet sheet, int row, int column, ExcelWorksheet target, int key, string label, int? scope = null)
+    internal static void Link(ExcelWorksheet sheet, int row, int column, ExcelWorksheet target, int key, string label, int? scope = null)
     {
         var sourceColumn = sheet.Dimension.End.Column;
         sheet.Cells[row, sourceColumn].Value = key;
@@ -161,7 +167,7 @@ internal static class NeighborhoodSheets
         cell.Style.Font.Color.SetColor(System.Drawing.Color.FromArgb(0, 85, 155));
     }
 
-    private static void Values(ExcelWorksheet sheet, int row, int minimumHeight, params object?[] values)
+    internal static void Values(ExcelWorksheet sheet, int row, int minimumHeight, params object?[] values)
     {
         var height = minimumHeight;
         for (int i = 0; i < values.Length; i++)

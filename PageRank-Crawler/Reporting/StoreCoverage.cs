@@ -7,9 +7,12 @@ using PageRank_Crawler.Visibility;
 
 namespace PageRank_Crawler.Reporting;
 
+internal sealed record CityMarket(string City, string Region, string Country);
+
 internal sealed record StoreSite(string Id, string Brand, string Url, string Address, double? Latitude,
     double? Longitude, bool Eligible, string Reason, string Source, DateTimeOffset? ObservedAt)
 {
+    public CityMarket? Market { get; init; }
     // Keep site-wide holds separate from page-only failures such as absent coordinates.
     public string? LocationId { get; init; }
     public string[] StatusHolds { get; init; } = [];
@@ -36,11 +39,12 @@ internal static class StoreCoverage
             Addresses.TryAdd(NeighborhoodInputs.Normalize(address.Replace(',', ' ')), address);
         public string Address => string.Join(" | ", Addresses.Values);
         public (double Lat, double Lng)? Point;
+        public CityMarket? Market;
         public string Failure = "";
         public string Id => Ids.Count == 1 ? Ids.Single() : Url;
     }
 
-    internal static IReadOnlyList<StoreSite> Build(RunSnapshot run, NeighborhoodInputs inputs)
+    internal static IReadOnlyList<StoreSite> Build(RunSnapshot run, NeighborhoodInputs inputs, bool cities = false)
     {
         inputs.ValidateTargets(run);
         var rows = new Dictionary<string, Candidate>();
@@ -86,7 +90,7 @@ internal static class StoreCoverage
             if (rows.ContainsKey(page.Url) || page.Study.Any(r => r.Kind is "owner" or "location" or "locationGeo"))
                 At(page.Url).Page = page;
 
-        foreach (var row in rows.Values) ReadPage(run, row);
+        foreach (var row in rows.Values) ReadPage(run, row, cities);
         // A noncanonical page can carry the only saved owner or closure evidence.
         foreach (var row in rows.Values)
         {
@@ -135,6 +139,7 @@ internal static class StoreCoverage
                 sites.Add(new(row.Id, brand, row.Url, row.Address, row.Point?.Lat, row.Point?.Lng,
                     reason == "", reason, sources, date == default(DateTimeOffset) ? null : date)
                 {
+                    Market = row.Market,
                     LocationId = row.Ids.Count == 1 && !rows.ContainsKey(row.Id) ? row.Id : null,
                     StatusHolds = statuses,
                     IdentityHolds = holds
@@ -205,7 +210,7 @@ internal static class StoreCoverage
         foreach (var row in group) row.Ids.Add(id);
     }
 
-    private static void ReadPage(RunSnapshot run, Candidate row)
+    private static void ReadPage(RunSnapshot run, Candidate row, bool cities)
     {
         if (row.Store is { } store)
         {
@@ -239,12 +244,27 @@ internal static class StoreCoverage
 
         var names = locations.Select(l => Value(l, "name")).Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var marketFailure = cities ? ReadMarket(row, addresses) : "";
         var streets = addresses.Select(a => string.Join(", ", new[] { "street", "locality", "region", "postalCode", "countryCode" }
             .Select(key => Value(a, key)).Where(s => s != ""))).Where(s => s != "")
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .DistinctBy(s => cities ? NeighborhoodInputs.Normalize(s) : s, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (cities && row.Ids.Count == 0 && locations.Count > 0)
+        {
+            // PublisherAnalysis also emits a location for a corporate Organization.
+            var organizations = page.Study.Where(r => r.Kind == "entity" &&
+                    Value(r, "type").Equals("Organization", StringComparison.OrdinalIgnoreCase))
+                .Select(r => r.Subject).ToHashSet();
+            if (locations.All(l => organizations.Contains(l.Subject)))
+            {
+                row.Market = null;
+                row.Failure = "Organization address only";
+                return;
+            }
+        }
         if (names.Length > 1 || streets.Length > 1)
         {
-            row.Failure = "Directory or multiple businesses";
+            row.Market = null;
+            row.Failure = "Directory or multiple businesses" + (marketFailure == "" ? "" : "; " + marketFailure);
             return;
         }
         row.DisplayName = names.FirstOrDefault() ?? "";
@@ -256,12 +276,27 @@ internal static class StoreCoverage
         else if (!page.Indexable) row.Failure = "Not indexable";
         else if (page.Canonical != row.Url || page.CanonicalDiffers || (page.FinalUrl != "" && page.FinalUrl != row.Url))
             row.Failure = "Not self-canonical or redirected";
-        else if (geo.Count == 0) row.Failure = "Missing coordinates";
+        else if (!cities && geo.Count == 0) row.Failure = "Missing coordinates";
+        if (marketFailure != "")
+            row.Failure = row.Failure == "" ? marketFailure : row.Failure + "; " + marketFailure;
 
         var points = geo.Select(Point).Distinct().ToArray();
         if (points.Contains(null)) row.Holds.Add("Invalid coordinates");
         else if (points.Length > 1) row.Holds.Add("Conflicting coordinates");
         else row.Point = points.FirstOrDefault();
+    }
+
+    private static string ReadMarket(Candidate row, List<EvidenceRecord> addresses)
+    {
+        string Field(EvidenceRecord a, string key) => NeighborhoodInputs.Normalize(Value(a, key));
+        var markets = addresses.Select(a => new CityMarket(Field(a, "locality"), Field(a, "region"), Field(a, "countryCode")))
+            .Distinct().ToArray();
+        if (markets.Length > 1 || markets.Any(m => m.City.Contains('|') || m.Region.Contains('|') || m.Country.Contains('|')))
+            return "Conflicting city, region or country code";
+        if (markets is not [{ City.Length: > 0, Region.Length: > 0, Country.Length: > 0 } market])
+            return "Missing structured locality, region or country code";
+        row.Market = market;
+        return "";
     }
 
     private static string Value(EvidenceRecord record, string key) => record.Values.GetValueOrDefault(key, "").Trim();

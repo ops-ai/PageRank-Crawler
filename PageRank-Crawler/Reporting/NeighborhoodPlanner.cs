@@ -119,9 +119,9 @@ internal static class NeighborhoodPlanner
         return (rows.Any(q => q.Impressions > 0 || q.Clicks > 0), string.Join("\n", evidence), rows, source);
     }
 
-    private sealed record Edge(string From, string To, bool Redirect, string Evidence);
+    internal sealed record Edge(string From, string To, bool Redirect, string Evidence);
 
-    private static IEnumerable<Edge> ResolveLinks(RunSnapshot run, Dictionary<string, SnapshotPage> pages)
+    internal static IEnumerable<Edge> ResolveLinks(RunSnapshot run, Dictionary<string, SnapshotPage> pages)
     {
         foreach (var link in run.Links.Where(l => !l.External))
         {
@@ -138,7 +138,7 @@ internal static class NeighborhoodPlanner
         }
     }
 
-    private static StoreLink Recommend(string source, StoreSite site, ILookup<string, Edge> links)
+    internal static StoreLink Recommend(string source, StoreSite site, ILookup<string, Edge> links)
     {
         var anchor = site.Address.Length == 0 ? "Verify street address" : $"{site.Brand} — {site.Address}";
         if (source == "") return new("", site.Url, anchor, "Unknown", "Identify an internal source page first.");
