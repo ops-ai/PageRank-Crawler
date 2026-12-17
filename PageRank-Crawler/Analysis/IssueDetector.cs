@@ -84,6 +84,12 @@ public static class IssueDetector
         IssuePrioritizer.Apply(snapshot);
     }
 
+    internal static IEnumerable<string> CompetingPages(IEnumerable<KeywordHit> hits,
+        IReadOnlyDictionary<string, SnapshotPage> pages) =>
+        hits.Where(hit => (hit.TitleHits > 0 || hit.H1Hits > 0) &&
+                pages.GetValueOrDefault(hit.Url) is { Indexable: true, GscOnly: false })
+            .Select(hit => hit.Url).Distinct(StringComparer.Ordinal);
+
     private static IEnumerable<Issue> KeywordIssues(RunSnapshot snapshot, IReadOnlyCollection<string> keywords)
     {
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
@@ -91,11 +97,7 @@ public static class IssueDetector
 
         foreach (var group in byKeyword)
         {
-            var competing = group.Value
-                .Where(hit => pages.TryGetValue(hit.Url, out var page) && page.Indexable && (hit.TitleHits > 0 || hit.H1Hits > 0))
-                .Select(hit => hit.Url)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            var competing = CompetingPages(group.Value, pages).ToList();
             if (competing.Count < 2)
                 continue;
 
@@ -116,7 +118,7 @@ public static class IssueDetector
 
     private static IEnumerable<Issue> LowRankKeywordIssues(RunSnapshot snapshot, IReadOnlyCollection<string> keywords)
     {
-        var indexable = snapshot.Pages.Where(page => page.Indexable).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
+        var indexable = snapshot.Pages.Where(page => page.HasIndexablePageRank).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
         if (indexable.Count < 4)
             yield break;
 
@@ -139,7 +141,7 @@ public static class IssueDetector
                 continue;
 
             var best = pages[bestHit.Url];
-            if (best.IndexablePageRank < median)
+            if (best.HasIndexablePageRank && best.IndexablePageRank < median)
                 yield return New("keyword-on-low-pagerank-page", best.Url, $"\"{group.Key}\" is targeted here, below the median indexable PageRank");
         }
     }

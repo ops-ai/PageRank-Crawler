@@ -59,13 +59,14 @@ public class RepairAndPriorityTests
     [InlineData("Coming soon")]
     [InlineData("Permanently closed")]
     [InlineData("Closed")]
+    [InlineData("Oxford – Temporarily closed")]
     public void Availability_overrides_a_matching_address(string heading)
     {
         var run = Run();
         Store(run).H1 = heading;
         var candidate = Assert.Single(RepairAdvisor.Suggest(run, Broken(run, Old)));
         Assert.Equal("Verify status", candidate.Label);
-        Assert.Contains(heading, candidate.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(heading.Split(" – ")[^1], candidate.Reason, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void Profile(RunSnapshot run, string url, string store, string status)
@@ -249,5 +250,50 @@ public class RepairAndPriorityTests
         Assert.Contains("roster", candidate.Reason, StringComparison.OrdinalIgnoreCase);
         Profile(run, Site + "/former-store", "A", "open");
         Assert.Empty(RepairAdvisor.Suggest(run, Broken(run, Site + "/former-store")));
+    }
+
+    [Theory]
+    [InlineData("Location Coming Soon!", true)]
+    [InlineData("Opening soon", true)]
+    [InlineData("Closed", true)]
+    [InlineData("Closed Sundays", false)]
+    [InlineData("Holiday hours: Closed", false)]
+    [InlineData("Our Cincinnati store is opening soon", false)]
+    public void Secondary_heading_status_agrees_across_repair_and_store_coverage(string heading, bool held)
+    {
+        var run = Run();
+        var store = Store(run);
+        store.Canonical = New;
+        store.Indexable = true;
+        store.Study.Add(new() { Kind = "locationGeo", Values = new() { ["latE7"] = "1", ["lngE7"] = "2" } });
+        store.Document!.Rendered!.Headings.Add(new("H4", heading));
+        var candidate = Assert.Single(RepairAdvisor.Suggest(run, Broken(run, Old)));
+        Assert.Equal(!held, Assert.Single(StoreCoverage.Build(run, new())).Eligible);
+        Assert.Equal(held ? "Verify status" : "Strong match", candidate.Label);
+    }
+
+    [Fact]
+    public void Inactive_inventory_and_owners_override_matching_store_addresses_in_saved_repair_suggestions()
+    {
+        var run = Run();
+        var store = Store(run);
+        var issue = Broken(run, Old);
+        var inputs = new NeighborhoodInputs { Stores = [new("123", "brand", New, "153 S Washington Street",
+            false, run.CrawledAt, "inventory")] };
+        var folder = System.IO.Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "report.xlsx");
+            ExcelReport.WriteCopies(run, [path], inputs);
+            using var book = new OfficeOpenXml.ExcelPackage(new FileInfo(path));
+            Assert.Contains("Inactive", book.Workbook.Worksheets["Store Coverage"].Cells["D2"].Text);
+            Assert.Equal("Verify status", book.Workbook.Worksheets["Fix First"].Cells["I5"].Text);
+        }
+        finally { folder.Delete(true); }
+        store.Study.Add(new() { Kind = "owner", Values = new() { ["active"] = "false" } });
+        Assert.Equal("Verify status", Assert.Single(RepairAdvisor.Suggest(run, issue)).Label);
+        store.Study[0].Values = new() { ["locationId"] = "123" };
+        run.Pages.Last().Study.Add(new() { Kind = "owner", Values = new() { ["locationId"] = "456" } });
+        Assert.Equal("Verify address", Assert.Single(RepairAdvisor.Suggest(run, issue)).Label);
     }
 }

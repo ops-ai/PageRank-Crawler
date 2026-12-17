@@ -1,3 +1,4 @@
+using System.Globalization;
 using PageRank_Crawler.Evidence;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Visibility;
@@ -110,9 +111,40 @@ public static class FindingHistory
                 v.Surface != null && v.Evidence != null && v.Outcome != null) == true);
     }
 
+    // The same property query can describe different search surfaces and filter populations.
+    // Clear it only with a measured period moving in the same direction as the two captures.
+    private sealed record QueryScope(DateOnly Start, DateOnly End, string Source,
+        KeyValuePair<string, string>[] Filters)
+    {
+        internal static QueryScope? Read(RunSnapshot run)
+        {
+            if (!run.GscImported || run.Gsc is not { } gsc ||
+                !DateOnly.TryParseExact(gsc.StartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, default, out var start) ||
+                !DateOnly.TryParseExact(gsc.EndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, default, out var end) ||
+                end < start) return null;
+            // The API importer requests Web queries without additional filters. Its source includes the property.
+            if (gsc.Csv == null)
+                return gsc.Source?.StartsWith("Search Console API (", StringComparison.Ordinal) == true
+                    ? new(start, end, gsc.Source, [new("Search type", "web")]) : null;
+            if (gsc.Csv.Filters is not { } filters || filters.Any(f => string.IsNullOrWhiteSpace(f.Key) ||
+                    string.IsNullOrWhiteSpace(f.Value)) ||
+                filters.Count(f => f.Key.Equals("Search type", StringComparison.OrdinalIgnoreCase)) != 1)
+                return null;
+            var ordered = filters.Select(f => new KeyValuePair<string, string>(f.Key.Trim().ToUpperInvariant(),
+                    f.Key.Equals("Search type", StringComparison.OrdinalIgnoreCase) ? f.Value.ToLowerInvariant() : f.Value))
+                .OrderBy(f => f.Key, StringComparer.Ordinal).ThenBy(f => f.Value, StringComparer.Ordinal).ToArray();
+            return new(start, end, gsc.Source, ordered);
+        }
+
+        internal bool Comparable(QueryScope? other, bool later) => other != null &&
+            other.Source == Source && Filters.SequenceEqual(other.Filters) &&
+            End.DayNumber - Start.DayNumber == other.End.DayNumber - other.Start.DayNumber &&
+            (later ? End > other.End : End < other.End);
+    }
+
     private sealed record Key(string Check, string Subject, string? Page = null);
     private sealed record Observation(string Id, string Family, string Subject, DateTimeOffset At,
-        CrawlLimits? Limits, string Start, string? Representation, string[] Members, FindingEvidence[] Evidence);
+        CrawlLimits? Limits, string Start, string? Representation, string[] Members, FindingEvidence[] Evidence, QueryScope? Scope);
 
     private sealed class Track(Observation? current)
     {
@@ -128,7 +160,8 @@ public static class FindingHistory
         Broken => new(e.Check, e.Subject, e.SourceUrl),
         "near-duplicate" when e.TargetUrl != null => string.CompareOrdinal(e.Subject, e.TargetUrl) < 0
             ? new(e.Check, e.Subject, e.TargetUrl) : new(e.Check, e.TargetUrl, e.Subject),
-        "striking-distance" or "query-missing-from-keywords" => new(e.Check, e.Subject, e.PageUrl),
+        "striking-distance" or "query-missing-from-keywords" or "keyword-cannibalization" =>
+            new(e.Check, e.Subject, e.PageUrl),
         _ when e.Surface.Length > 0 => new(e.Check, finding.Subject),
         _ => new(e.Check, e.Subject)
     };
@@ -144,7 +177,7 @@ public static class FindingHistory
                 var key = group.Key;
                 var page = key.Check == Broken ? key.Page : group.First().PageUrl;
                 result[key] = new(finding.Id, finding.Family, finding.Subject, run.CrawledAt, run.Limits,
-                    coverage.StartUrl, coverage.Representation(page), members, group.ToArray());
+                    coverage.StartUrl, coverage.Representation(page), members, group.ToArray(), coverage.Scope);
             }
         }
         return result;
@@ -232,10 +265,11 @@ public static class FindingHistory
     private sealed class Coverage(RunSnapshot run)
     {
         public string StartUrl { get; } = Start(run);
+        public QueryScope? Scope { get; } = QueryScope.Read(run);
         private readonly Dictionary<string, SnapshotPage> pages = run.Pages.ToDictionary(p => p.Url);
         private readonly ILookup<string, SnapshotLink> outgoing = run.Links.ToLookup(l => l.From);
         private readonly ILookup<string, KeywordHit> keywords = run.KeywordHits.ToLookup(h => h.Keyword,
-            StringComparer.OrdinalIgnoreCase);
+            StringComparer.Ordinal);
         private readonly ILookup<(string, string), GscQueryRow> queries = run.Queries.ToLookup(q => (q.Query, q.Page));
 
         public string? Representation(string? url) =>
@@ -264,10 +298,24 @@ public static class FindingHistory
                         ? v.ObservedAt > evidence.ObservedAt : v.ObservedAt < evidence.ObservedAt))) == true;
             }
             if (check is "striking-distance" or "query-missing-from-keywords")
-                return run.GscImported && queries[(subject, source ?? "")].Any(q =>
-                    q.Impressions > 0 && (check == "striking-distance"
-                        ? q.Position > 0 && q.Position is < 8 or > 20
-                        : keywords[subject].Any()));
+                return Scope?.Comparable(observation.Scope, run.CrawledAt > observation.At) == true &&
+                    queries[(subject, source ?? "")].Any(q =>
+                        q.Impressions > 0 && (check == "striking-distance"
+                            ? q.Position > 0 && q.Position is < 8 or > 20
+                            : keywords[subject].Any()));
+            if (check == "keyword-cannibalization")
+            {
+                if (!comparable || source == null || !Fetched(source, out _) ||
+                    Representation(source) != observation.Representation) return false;
+                // Sparse hits omit unmatched pages. Require an explicit page observation before
+                // reporting a removal, including when a single competitor remains.
+                var hits = keywords[subject];
+                if (!hits.Any(hit => hit.Url == source)) return false;
+                var competitors = Analysis.IssueDetector.CompetingPages(hits, pages).ToHashSet();
+                if (!competitors.Contains(source)) return true;
+                return competitors.Count == 1 && observation.Members.Length >= 2 &&
+                    observation.Members.All(url => Fetched(url, out _) && hits.Any(hit => hit.Url == url));
+            }
             if (check == "keyword-without-page")
                 return keywords[subject].Any(hit => (hit.H1Hits > 0 || hit.TitleHits > 0 || hit.UrlHits > 0) &&
                     Fetched(hit.Url, out var match) && match.Indexable);

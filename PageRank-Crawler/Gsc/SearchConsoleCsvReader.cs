@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Gsc;
@@ -107,7 +108,8 @@ public static class SearchConsoleCsvReader
     {
         text = text.Trim();
         if (field == "CTR" && text.EndsWith('%')) text = text[..^1];
-        if (!double.TryParse(text, NumberStyles.AllowThousands | NumberStyles.AllowDecimalPoint,
+        if (text.Contains(',') && !Regex.IsMatch(text, @"\A[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\z") ||
+            !double.TryParse(text, NumberStyles.AllowThousands | NumberStyles.AllowDecimalPoint,
                 CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value) || value < 0 ||
             field == "CTR" && value > 100 || field is "Clicks" or "Impressions" && value != Math.Truncate(value))
             throw new InvalidDataException($"Invalid {field} in {file}.");

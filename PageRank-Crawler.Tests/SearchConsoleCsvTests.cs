@@ -169,6 +169,8 @@ public class SearchConsoleCsvTests : IDisposable
     [InlineData("Chart.csv", "Date,Clicks,Impressions\n2026-09-10,,100")]
     [InlineData("Chart.csv", "Date,Clicks,Impressions\nnot-a-date,2,100")]
     [InlineData("Pages.csv", "Top pages,Clicks,Impressions,CTR,Position\nhttps://example.com/,0,NaN,0%,2")]
+    [InlineData("Devices.csv", "Device,Clicks,Impressions\nDesktop,2,\"1,5\"")]
+    [InlineData("Devices.csv", "Device,Clicks,Impressions\nDesktop,2,\"1,,500\"")]
     [InlineData("Devices.csv", "Device,Cost,Impressions\nDesktop,2,100")]
     [InlineData("Countries.csv", "Country,Clicks,Impressions\nCanada,0,-1")]
     [InlineData("Queries.csv", "Top queries,Clicks,Impressions,CTR,Position\nq,1,25,4%,bad")]
@@ -307,5 +309,23 @@ public class SearchConsoleCsvTests : IDisposable
 
         Assert.Throws<FileNotFoundException>(() => SearchConsoleCsvReader.Read(empty));
         Assert.Throws<DirectoryNotFoundException>(() => SearchConsoleCsvReader.Read(Path.Combine(_directory, "missing")));
+    }
+
+    [Fact]
+    public void Missing_scores_neither_qualify_nor_dilute_the_high_rank_threshold()
+    {
+        var run = new RunSnapshot();
+        var source = new GscImport();
+        foreach (var score in new[] { 0d, 0, 0, 0, 0.1, 0.7 })
+        {
+            var url = $"https://example.com/{run.Pages.Count}";
+            run.Pages.Add(new() { Url = url, Indexable = true, IndexablePageRank = score });
+            source.Pages.Add(new() { Url = url, Impressions = 1 });
+        }
+        GscInsights.Apply(run, source, new() { LowImpressionThreshold = 10 }, new(new Uri("https://example.com/")), []);
+        Assert.Equal("https://example.com/5", Assert.Single(run.Issues).Url);
+        run.Pages.ForEach(page => page.IndexablePageRank = 0);
+        GscInsights.Apply(run, source, new() { LowImpressionThreshold = 10 }, new(new Uri("https://example.com/")), []);
+        Assert.Empty(run.Issues);
     }
 }

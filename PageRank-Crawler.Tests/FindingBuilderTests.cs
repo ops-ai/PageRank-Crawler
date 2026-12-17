@@ -237,7 +237,7 @@ public class FindingBuilderTests
         var run = Run();
         var issue = new Issue { Code = "high-pagerank-low-impressions", Url = Site, Detail = "0 impressions" };
         run.Issues.Add(issue);
-        run.Pages.Add(new() { Url = Site, HasSearchPerformanceRow = hasRow });
+        run.Pages.Add(new() { Url = Site, HasSearchPerformanceRow = hasRow, Indexable = true, IndexablePageRank = .5 });
 
         Assert.Empty(FindingBuilder.Build(run));
         Assert.Same(issue, Assert.Single(run.Issues));

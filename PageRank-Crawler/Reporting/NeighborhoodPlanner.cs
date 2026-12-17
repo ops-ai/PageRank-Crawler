@@ -66,6 +66,13 @@ internal static class NeighborhoodPlanner
             .All(term => ServiceTerms.Contains(term) || qualifiers.Contains($" {term} "));
     }
 
+    // A generic mention in a sentence (e.g. a closure announcement) is not directory evidence.
+    private static bool DirectoryHeading(SnapshotPage page) =>
+        new[] { page.Title, page.H1 }.SelectMany(text => text.Split('|', '–', '—', ':'))
+            .Select(Words).Any(text => text.EndsWith(" LOCATIONS ", StringComparison.Ordinal)
+                || text.EndsWith(" STORES ", StringComparison.Ordinal) || text.Contains(" STORE LOCATOR ")
+                || text.Contains(" LOCATIONS IN ") || text.Contains(" STORES IN "));
+
     private static bool Market(string words, NeighborhoodArea area, IReadOnlyList<NeighborhoodArea> inventory)
     {
         if (!Mentions(words, area.City)) return false;
@@ -183,7 +190,7 @@ internal static class NeighborhoodPlanner
                 Count: links[d.Page.Url].Where(e => urls.Contains(e.To)).Select(e => e.To).Distinct().Count()))
                 .OrderByDescending(d => d.Count).ThenBy(d => d.Page.Url, StringComparer.Ordinal).ToArray();
             var parents = relevant.Where(d => Market(d.Text, area, inputs.Areas)
-                && (d.Text.Contains(" LOCATIONS ") || d.Text.Contains(" STORES ") || d.Text.Contains(" STORE LOCATOR "))).ToArray();
+                && DirectoryHeading(d.Page)).ToArray();
             var parent = parents.FirstOrDefault(d => local == null || d.Page.Url == local.ParentUrl).Page;
             // An area-only guide can still serve this market when its links confirm the nearby stores.
             // If the market cannot be resolved, don't recommend creating a potentially duplicate page.

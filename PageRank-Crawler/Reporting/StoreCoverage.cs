@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using OfficeOpenXml;
 using PageRank_Crawler.Evidence;
 using PageRank_Crawler.Models;
@@ -7,7 +8,13 @@ using PageRank_Crawler.Visibility;
 namespace PageRank_Crawler.Reporting;
 
 internal sealed record StoreSite(string Id, string Brand, string Url, string Address, double? Latitude,
-    double? Longitude, bool Eligible, string Reason, string Source, DateTimeOffset? ObservedAt);
+    double? Longitude, bool Eligible, string Reason, string Source, DateTimeOffset? ObservedAt)
+{
+    // Keep site-wide holds separate from page-only failures such as absent coordinates.
+    public string? LocationId { get; init; }
+    public string[] StatusHolds { get; init; } = [];
+    public string[] IdentityHolds { get; init; } = [];
+}
 
 internal static class StoreCoverage
 {
@@ -20,6 +27,7 @@ internal static class StoreCoverage
         public List<VisibilityFinding> Visibility = [];
         public HashSet<string> Ids = [];
         public HashSet<string> Holds = [];
+        public HashSet<string> StatusHolds = [];
         public HashSet<string> Sources = [];
         public string BrandId = "";
         public string DisplayName = "";
@@ -48,7 +56,7 @@ internal static class StoreCoverage
             row.Store = store;
             row.Ids.Add(store.LocationId);
             row.Sources.Add($"{store.Source} @ {store.ObservedAt:O}");
-            if (!store.Active) row.Holds.Add("Inactive");
+            if (!store.Active) row.StatusHolds.Add("Inactive");
         }
         if (run.Visibility is { } visibility)
         {
@@ -62,7 +70,16 @@ internal static class StoreCoverage
                 row.Ids.Add(parts[0]);
                 row.Visibility.Add(finding);
                 row.Sources.Add($"{finding.Source} @ {finding.ObservedAt:O}");
-                if (Closed(finding.Evidence)) row.Holds.Add("Closed");
+                foreach (var field in finding.Evidence.Split(';', StringSplitOptions.TrimEntries))
+                {
+                    if (field.Equals("expected open False", StringComparison.OrdinalIgnoreCase))
+                        row.StatusHolds.Add("Closed");
+                    const string prefix = "Profile status ";
+                    if (!field.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    var status = field[prefix.Length..].Replace('_', ' ');
+                    if (status.EndsWith("closed", StringComparison.OrdinalIgnoreCase)) row.StatusHolds.Add("Closed");
+                    else row.StatusHolds.UnionWith(StatusLabels([status]));
+                }
             }
         }
         foreach (var page in run.Pages)
@@ -103,30 +120,58 @@ internal static class StoreCoverage
             if (ConflictingBrands(group)) Hold(group, "Conflicting brands");
             if (ConflictingAddresses(group)) Hold(group, "Conflicting addresses");
             var brands = group.Select(r => r.BrandId).Where(b => b != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            var holds = group.SelectMany(r => r.Holds).Distinct().ToArray();
+            var holds = group.SelectMany(r => r.Holds).Distinct().Order(StringComparer.Ordinal).ToArray();
+            var statuses = group.SelectMany(r => r.StatusHolds).Distinct().Order(StringComparer.Ordinal).ToArray();
             var sources = string.Join(" | ", group.SelectMany(r => r.Sources).Distinct());
             var chosen = false;
             foreach (var row in group.OrderByDescending(r => r.Store != null).ThenBy(r => r.Url, StringComparer.Ordinal))
             {
-                var reason = string.Join("; ", holds.Append(row.Failure).Where(s => s != ""));
+                var reason = string.Join("; ", holds.Concat(statuses).Append(row.Failure).Where(s => s != ""));
                 if (reason == "" && chosen) reason = "Duplicate page for this site";
                 chosen |= reason == "";
                 var date = row.Page != null ? run.CrawledAt :
                     row.Store?.ObservedAt ?? row.Visibility.Max(f => (DateTimeOffset?)f.ObservedAt);
                 var brand = brands.Length == 1 ? brands[0] : row.BrandId != "" ? row.BrandId : row.DisplayName;
                 sites.Add(new(row.Id, brand, row.Url, row.Address, row.Point?.Lat, row.Point?.Lng,
-                    reason == "", reason, sources, date == default(DateTimeOffset) ? null : date));
+                    reason == "", reason, sources, date == default(DateTimeOffset) ? null : date)
+                {
+                    LocationId = row.Ids.Count == 1 && !rows.ContainsKey(row.Id) ? row.Id : null,
+                    StatusHolds = statuses,
+                    IdentityHolds = holds
+                });
             }
         }
         return sites;
     }
 
-    private static bool Closed(string evidence)
+    internal static IEnumerable<string> PageStatus(SnapshotPage page)
     {
-        var parts = evidence.Split(';', StringSplitOptions.TrimEntries);
-        return parts.Any(p => p.Equals("expected open False", StringComparison.OrdinalIgnoreCase)
-            || (p.StartsWith("Profile status ", StringComparison.OrdinalIgnoreCase)
-                && p.EndsWith("closed", StringComparison.OrdinalIgnoreCase)));
+        var headings = (page.Document?.Raw?.Headings ?? []).Concat(page.Document?.Rendered?.Headings ?? [])
+            .Select(h => h.Value).Append(page.Title).Append(page.H1);
+        return StatusLabels(headings.Select(ForThisStore));
+
+        string ForThisStore(string text)
+        {
+            // A title or heading can prefix the notice with the location named in its slug.
+            var parts = text.Split(['–', '—', '|', ':'], 2, StringSplitOptions.TrimEntries);
+            if (parts.Length != 2 || !Uri.TryCreate(page.Url, UriKind.Absolute, out var url)) return text;
+            var slug = url.Segments.Last().Trim('/').Replace('-', ' ');
+            return (slug + " ").StartsWith(parts[0] + " ", StringComparison.OrdinalIgnoreCase) ? parts[1] : text;
+        }
+    }
+
+    // Match a status heading, not incidental copy about another location or a day's hours.
+    private static IEnumerable<string> StatusLabels(IEnumerable<string> headings)
+    {
+        foreach (var heading in headings)
+        {
+            var match = Regex.Match(heading.Trim(),
+                @"\A(?:(?:this |our )?(?:location|store|car wash)(?: is)?[\s:–—-]+)?(coming soon|opening soon|(?:temporarily |permanently )?closed|inactive)[.!\s]*\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!match.Success) continue;
+            var status = match.Groups[1].Value.ToLowerInvariant();
+            yield return char.ToUpperInvariant(status[0]) + status[1..];
+        }
     }
 
     private static void Hold(IEnumerable<Candidate> rows, string reason)
@@ -189,7 +234,7 @@ internal static class StoreCoverage
         {
             var id = Value(owner, "locationId");
             if (id.Length > 0) row.Ids.Add(id);
-            if (bool.TryParse(Value(owner, "active"), out var active) && !active) row.Holds.Add("Inactive");
+            if (bool.TryParse(Value(owner, "active"), out var active) && !active) row.StatusHolds.Add("Inactive");
         }
 
         var names = locations.Select(l => Value(l, "name")).Where(n => n.Length > 0)
@@ -205,12 +250,7 @@ internal static class StoreCoverage
         row.DisplayName = names.FirstOrDefault() ?? "";
         if (streets.Length == 1) row.AddAddress(streets[0]);
         if (row.Addresses.Count > 1) row.Holds.Add("Conflicting addresses");
-        if (new[] { page.Title, page.H1 }.Any(s => s.Contains("coming soon", StringComparison.OrdinalIgnoreCase)))
-            row.Holds.Add("Coming soon");
-        if (new[] { page.Title, page.H1 }.Any(s =>
-            s.Contains("permanently closed", StringComparison.OrdinalIgnoreCase) ||
-            s.Contains("temporarily closed", StringComparison.OrdinalIgnoreCase)))
-            row.Holds.Add("Closed");
+        row.StatusHolds.UnionWith(PageStatus(page));
         if (!NeighborhoodInputs.Internal(run, row.Url)) row.Failure = "External or unsafe URL";
         else if (page.GscOnly || page.StatusCode != 200) row.Failure = $"No HTTP 200 page ({page.StatusCode})";
         else if (!page.Indexable) row.Failure = "Not indexable";

@@ -25,12 +25,21 @@ public static class FindingBuilder
         return Convert.ToHexString(SHA256.HashData(bytes.ToArray()));
     }
 
+    internal static bool CoverageOnly(string family, SnapshotPage? page) => family switch
+    {
+        "high-pagerank-low-impressions" => page is not { HasSearchPerformanceRow: true, HasIndexablePageRank: true },
+        "keyword-on-low-pagerank-page" => page?.HasIndexablePageRank != true,
+        _ => false
+    };
+
     public static IReadOnlyList<Finding> Build(RunSnapshot run)
     {
         var pages = run.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
         var links = run.Links.Where(l => !l.External && !l.Nofollow).ToLookup(l => l.To, StringComparer.Ordinal);
+        var keywords = run.KeywordHits.ToLookup(hit => hit.Keyword, StringComparer.Ordinal);
         var pairs = run.Duplicates.ToLookup(p => p.Url, StringComparer.Ordinal);
-        var groups = run.Issues.GroupBy(i => (i.Code, Subject: Subject(i, pages.GetValueOrDefault(i.Url))))
+        var groups = run.Issues.Where(i => !CoverageOnly(i.Code, pages.GetValueOrDefault(i.Url)))
+            .GroupBy(i => (i.Code, Subject: Subject(i, pages.GetValueOrDefault(i.Url))))
             .ToDictionary(g => g.Key, g => g.ToList());
         MergeSharedFields(groups);
 
@@ -38,11 +47,6 @@ public static class FindingBuilder
         foreach (var ((family, subject), issues) in groups)
         {
             var page = pages.GetValueOrDefault(issues[0].Url);
-            // Older snapshots can contain this raw issue for pages without a performance row.
-            // Retain it in run.Issues for coverage, but require a measurement for review.
-            if (family == "high-pagerank-low-impressions" && page?.HasSearchPerformanceRow != true)
-                continue;
-
             var (action, reason) = IssueGuide.Decision(family, subject, issues, page);
             var list = WorkList.Review;
             IReadOnlyList<FindingEvidence> evidence;
@@ -56,6 +60,28 @@ public static class FindingBuilder
                         reason = "The snapshot lacks a matching HTTP error.";
                     }
                     evidence = BrokenLinks(issues, page, links[subject], run.CrawledAt);
+                    break;
+                case "keyword-cannibalization":
+                    var hits = keywords[subject];
+                    var placements = hits.ToLookup(hit => hit.Url, StringComparer.Ordinal);
+                    evidence = Analysis.IssueDetector.CompetingPages(hits, pages).Order(StringComparer.Ordinal)
+                        .Select(url =>
+                        {
+                            var pageHits = placements[url];
+                            var title = pageHits.Any(h => h.TitleHits > 0);
+                            var h1 = pageHits.Any(h => h.H1Hits > 0);
+                            var placement = title && h1 ? "Title and H1" : title ? "Title" : "H1";
+                            return new FindingEvidence(family, subject, url, null, null, placement,
+                                "Keyword matches", "Shared words alone do not establish competing search intent.",
+                                Known(pages[url].Http?.StartedAt ?? run.CrawledAt));
+                        }).ToArray();
+                    if (evidence.Count < 2)
+                    {
+                        reason = "The saved issue reports overlap but the competing pages cannot be confirmed.";
+                        if (evidence.Count == 0)
+                            evidence = [new(family, subject, null, null, null, issues[0].Detail, "Crawl issue",
+                                "Page matches unavailable. The recorded best URL may not compete.", Known(run.CrawledAt), 0)];
+                    }
                     break;
                 case "near-duplicate":
                     evidence = Similarity(issues, pairs[subject], run.CrawledAt);
@@ -116,11 +142,16 @@ public static class FindingBuilder
 
     private static string Term(Issue issue)
     {
+        // The detector prefixes the unquoted keyword, which may itself contain quotation marks.
+        if (issue.Code == "keyword-cannibalization")
+        {
+            int separator = issue.Detail.LastIndexOf(" is targeted by ", StringComparison.Ordinal);
+            if (separator > 0) return issue.Detail[..separator];
+        }
         var first = issue.Detail.IndexOf('"');
         var last = issue.Detail.LastIndexOf('"');
         if (first >= 0 && last > first) return issue.Detail[(first + 1)..last];
-        int end = issue.Detail.IndexOf(" is targeted by ", StringComparison.Ordinal);
-        return end > 0 ? issue.Detail[..end] : issue.Detail;
+        return issue.Detail;
     }
 
     private static void MergeSharedFields(Dictionary<(string Code, string Subject), List<Issue>> groups)
@@ -212,7 +243,7 @@ public static class FindingBuilder
                     Value = $"{page?.IndexableReason} {issue.Detail}".Trim(),
                     TargetUrl = page?.IndexableReason == "redirect" ? page.FinalUrl : null
                 };
-            case "keyword-without-page" or "keyword-cannibalization" or "keyword-on-low-pagerank-page":
+            case "keyword-without-page" or "keyword-on-low-pagerank-page":
                 return row with { Subject = Term(issue), Source = "Crawl configuration" };
             case "indexable-not-indexed" or "google-canonical-mismatch":
                 return row with { Source = "URL Inspection", ObservedAt = page?.InspectedAt };

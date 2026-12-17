@@ -21,7 +21,7 @@ internal static class PageRankSheet
         page is { GscOnly: false, PageRank: > 0 } ? page.PageRank : null;
 
     internal static double? Indexable(SnapshotPage? page) =>
-        page is { GscOnly: false, Indexable: true, IndexablePageRank: > 0 } ? page.IndexablePageRank : null;
+        page?.HasIndexablePageRank == true ? page.IndexablePageRank : null;
 
     internal static void Write(ExcelPackage package, IEnumerable<SnapshotPage> pages,
         IReadOnlyList<RankedFinding> findings, int limit)
@@ -68,7 +68,11 @@ internal static class PageRankSheet
         }
 
         Table(sheet, Header, row, Columns.Length, 2);
-        if (position == 0) sheet.Cells["A2"].Value = "No crawl URLs recorded. Search Console alone cannot measure internal link authority.";
+        if (position == 0)
+        {
+            sheet.Cells["A2"].Value = "No crawl URLs recorded. " + sheet.Cells["A2"].Text;
+            sheet.Row(2).Height = 52;
+        }
     }
 
     private static ExcelWorksheet Start(ExcelPackage package, int part)

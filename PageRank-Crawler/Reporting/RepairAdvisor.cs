@@ -22,9 +22,11 @@ public sealed class RepairAdvisor
     private readonly ILookup<(string, string, string), Destination> byStreet;
     private readonly ILookup<string, Destination> byStore;
     private readonly Destination[] policies;
+    private readonly Dictionary<string, StoreSite> sites;
 
-    internal RepairAdvisor(RunSnapshot run)
+    internal RepairAdvisor(RunSnapshot run, IReadOnlyList<StoreSite> sites)
     {
+        this.sites = sites.ToDictionary(s => s.Url, StringComparer.Ordinal);
         host = Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var start) ? start.Host : run.Host;
         var observations = (run.Visibility?.Findings ?? []).Select(ReadProfile).OfType<Profile>().ToArray();
         profiles = observations.Where(p => p.Identified).ToLookup(p => p.Url, StringComparer.Ordinal);
@@ -45,7 +47,7 @@ public sealed class RepairAdvisor
     }
 
     public static IReadOnlyList<RepairCandidate> Suggest(RunSnapshot run, Finding finding) =>
-        new RepairAdvisor(run).Suggest(finding);
+        new RepairAdvisor(run, StoreCoverage.Build(run, new())).Suggest(finding);
 
     internal IReadOnlyList<RepairCandidate> Suggest(Finding finding)
     {
@@ -73,19 +75,26 @@ public sealed class RepairAdvisor
             var current = profiles[url].ToArray();
             var identities = original.Concat(current).Select(p => (p.Store, p.Id)).Distinct().Count();
             bool sameId = original.Length > 0 && current.Length > 0 && identities == 1;
-            result.Add(Qualify(candidate, address, sameId, identities > 1, warningsByUrl[target].Concat(warningsByUrl[url])));
+            var records = new[] { sites.GetValueOrDefault(target), sites.GetValueOrDefault(url) }.OfType<StoreSite>();
+            var conflictingIds = records.Select(site => site.LocationId).OfType<string>()
+                .Concat(original.Concat(current).Select(p => p.Store)).Distinct().Count() > 1;
+            var warnings = warningsByUrl[target].Concat(warningsByUrl[url])
+                .Concat(records.SelectMany(site => site.StatusHolds))
+                .Concat(StoreCoverage.PageStatus(candidate.Page));
+            result.Add(Qualify(candidate, address, sameId, identities > 1 || conflictingIds,
+                records.SelectMany(site => site.IdentityHolds), warnings));
         }
         return result;
     }
 
     private RepairCandidate Qualify(Destination destination, Address? failed, bool sameId,
-        bool identityConflict, IEnumerable<string> statusWarnings)
+        bool identityConflict, IEnumerable<string> siteConflicts, IEnumerable<string> statusWarnings)
     {
         var page = destination.Page;
         var actual = destination.Address;
         var facts = new List<string>();
-        var conflicts = new List<string>();
-        if (identityConflict) conflicts.Add("Store identity conflicts across the profile records.");
+        var conflicts = siteConflicts.Distinct().ToList();
+        if (identityConflict) conflicts.Add("Store identity conflicts across the saved records.");
         if (sameId) facts.Add("Store and profile IDs agree.");
         if (failed != null && actual != null)
         {
@@ -123,14 +132,7 @@ public sealed class RepairAdvisor
                     conflicts.Add($"The link on {link.From} says “{link.AnchorText}”.");
             }
         }
-        var headings = (page.Document?.Rendered?.Headings ?? [])
-            .Concat(page.Document?.Raw?.Headings ?? []).Select(h => h.Value).Append(page.H1).Append(page.Title);
-        var warnings = statusWarnings
-            .Concat(headings.Select(s => Regex.Match(s,
-                @"\b(?:coming soon|opening soon|(?:temporarily |permanently )?closed|inactive)\b",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).Where(m => m.Success)
-                .Select(m => $"Page says “{m.Value}”."))
-            .Distinct().ToList();
+        var warnings = statusWarnings.Distinct().ToList();
         var reason = string.Join(" ", conflicts.Concat(warnings).Append("HTTP 200.").Concat(facts));
         if (conflicts.Count > 0)
             return new(page.Url, "Verify address", reason, "Confirm store identity, address and opening status before editing.");

@@ -95,11 +95,11 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         var findings = FindingBuilder.Build(snapshot);
-        var ranked = FindingPriority.Rank(snapshot, findings);
+        var sites = StoreCoverage.Build(snapshot, inputs);
+        var ranked = FindingPriority.Rank(snapshot, findings, sites);
         var destinations = ActionSheets.Write(package, ranked, limit);
         PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
-        var sites = StoreCoverage.Build(snapshot, inputs);
         NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites), limit);
         StoreCoverage.Write(package, sites, limit);
         HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []), destinations, limit);
@@ -108,13 +108,12 @@ public static class ExcelReport
         var issues = snapshot.Issues.Select(issue =>
         {
             var finding = decisions.GetValueOrDefault(issue);
-            if (finding == null && (issue.Code != "high-pagerank-low-impressions" ||
-                pages.GetValueOrDefault(issue.Url)?.HasSearchPerformanceRow == true))
+            if (finding == null && !FindingBuilder.CoverageOnly(issue.Code, pages.GetValueOrDefault(issue.Url)))
                 throw new InvalidDataException($"No decision for source issue {issue.Code}.");
             return new
             {
                 issue.Code, issue.Url, issue.Detail, issue.Priority, ID = finding?.Id,
-                Decision = finding == null ? "Coverage only (unmeasured performance)"
+                Decision = finding == null ? "Coverage only (unmeasured PageRank or performance)"
                     : finding.List == WorkList.Fix ? WorkbookNavigation.Fix : WorkbookNavigation.Review
             };
         }).ToList();
@@ -192,7 +191,7 @@ public static class ExcelReport
         }
 
         ReferenceSheets.Write(package, snapshot);
-        AddSummary(summary, snapshot, issues.Count(i => i.ID == null), inputs);
+        AddSummary(summary, snapshot, issues.Where(i => i.ID == null).CountBy(i => i.Code).ToDictionary(), inputs);
         ContinueLongText(package, limit);
         WorkbookNavigation.Contents(summary, package.Workbook.Worksheets);
         package.Save();
@@ -207,8 +206,8 @@ public static class ExcelReport
         Add(package, "Pages Removed", diff.Removed);
         Add(package, "Changed", diff.Changed);
         Add(package, "PageRank Movers", diff.Movers);
-        Add(package, "Issues Opened", diff.Opened.Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
-        Add(package, "Issues Closed", diff.Closed.Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
+        Add(package, "Issues Opened", diff.Opened);
+        Add(package, "Issues Closed", diff.Closed);
         package.Save();
     }
 
@@ -228,7 +227,8 @@ public static class ExcelReport
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
     }
 
-    private static void AddSummary(ExcelWorksheet sheet, RunSnapshot snapshot, int unmeasured, NeighborhoodInputs inputs)
+    private static void AddSummary(ExcelWorksheet sheet, RunSnapshot snapshot,
+        Dictionary<string, int> unmeasured, NeighborhoodInputs inputs)
     {
         sheet.TabColor = WorkbookNavigation.Navy;
         sheet.View.ShowGridLines = false;
@@ -400,10 +400,10 @@ public static class ExcelReport
             sheet.Cells[row, 1].Value = group.Key;
             sheet.Cells[row, 2].Value = group.Count();
             sheet.Cells[row, 2].Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Left;
-            if (group.Key == "high-pagerank-low-impressions" && unmeasured > 0)
+            if (unmeasured.TryGetValue(group.Key, out var unknown))
             {
-                sheet.Cells[row, 3].Value = $"{unmeasured} rows have unmeasured performance. Low impressions are unverified for those pages.";
-                sheet.Cells[row, 4].Value = "Check Search Console coverage first. Review only verified rows in Needs Review.";
+                sheet.Cells[row, 3].Value = $"{unknown} rows have unmeasured PageRank or performance. The issue is unverified for those pages.";
+                sheet.Cells[row, 4].Value = "Check score and performance coverage first. Review only verified rows in Needs Review.";
             }
             else
             {
@@ -595,7 +595,7 @@ public static class ExcelReport
             .Select(keyword =>
             {
                 var group = hits[keyword];
-                var best = group.MaxBy(hit => hit.Score);
+                var best = group.OrderByDescending(hit => hit.Score).ThenBy(hit => hit.Url, StringComparer.Ordinal).FirstOrDefault();
                 var target = group.Where(hit => (hit.TitleHits > 0 || hit.H1Hits > 0 || hit.UrlHits > 0) &&
                         pages.GetValueOrDefault(hit.Url) is { Indexable: true, GscOnly: false })
                     .OrderByDescending(hit => hit.Score)
@@ -610,7 +610,7 @@ public static class ExcelReport
                     IndexablePageRank = target == null ? null : PageRankSheet.Indexable(pages[target.Url]),
                     BestUrl = best?.Score > 0 ? best.Url : null,
                     Score = best?.Score,
-                    CompetingPages = best == null ? null : group.Count(hit => hit.TitleHits > 0 || hit.H1Hits > 0),
+                    CompetingPages = best == null ? null : IssueDetector.CompetingPages(group, pages).Count(),
                     TitleHits = best?.TitleHits,
                     H1Hits = best?.H1Hits,
                     UrlHits = best?.UrlHits,
@@ -630,14 +630,6 @@ public static class ExcelReport
 
         foreach (var page in snapshot.Pages.Where(page => page.Canonical.Length > 0 && !page.Canonical.Equals(page.Url, StringComparison.Ordinal)))
             yield return new RedirectRow { From = page.Url, To = page.Canonical, StatusCode = page.StatusCode, Kind = "canonical" };
-    }
-
-    private sealed class IssueRow
-    {
-        public string Code { get; set; } = "";
-        public string Url { get; set; } = "";
-        public string Detail { get; set; } = "";
-        public double Priority { get; set; }
     }
 
     private sealed class LinkCountRow

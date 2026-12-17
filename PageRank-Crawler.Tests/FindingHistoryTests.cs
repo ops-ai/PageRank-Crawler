@@ -126,6 +126,7 @@ public class FindingHistoryTests
     {
         var old = Run(1, true);
         old.GscImported = true;
+        old.Pages[0].IndexablePageRank = 1;
         old.Pages[0].HasSearchPerformanceRow = true;
         old.Issues.Add(new() { Code = "high-pagerank-low-impressions", Url = A });
         old.Issues.Add(new() { Code = "rendered-only-content", Url = A });
@@ -303,6 +304,7 @@ public class FindingHistoryTests
         var old = Run(1);
         old.Pages.Add(Page(B));
         old.GscImported = true;
+        old.Pages[0].IndexablePageRank = 1;
         old.Pages[0].HasSearchPerformanceRow = true;
         old.Issues.Add(new() { Code = "high-pagerank-low-impressions", Url = A });
         var next = Run(2);
@@ -386,5 +388,60 @@ public class FindingHistoryTests
             Assert.Contains(cells, c => c.Text == "Resolved");
         }
         finally { folder.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("Image", "US", "2026-10-02", "2026-10-04", false)]
+    [InlineData("Web", "UK", "2026-10-02", "2026-10-04", false)]
+    [InlineData("Web", "US", "2026-09-01", "2026-09-03", false)]
+    [InlineData("Web", "US", "2026-10-01", "2026-10-03", false)]
+    [InlineData("Web", "US", "2026-10-02", "2026-10-09", false)]
+    [InlineData("Web", "US", "", "", false)]
+    [InlineData("", "US", "2026-10-02", "2026-10-04", false)]
+    [InlineData("Web", "US", "2026-10-02", "2026-10-04", true)]
+    public void Query_changes_require_matching_scope_and_fresh_comparable_periods(
+        string type, string country, string start, string end, bool comparable)
+    {
+        var old = Run(1);
+        var next = Run(2);
+        old.GscImported = next.GscImported = true;
+        old.Gsc = new() { StartDate = "2026-10-01", EndDate = "2026-10-03",
+            Csv = new() { Filters = [new("Search type", "Web"), new("Country", "US")] } };
+        next.Gsc = new() { StartDate = start, EndDate = end,
+            Csv = new() { Filters = [new("Country", country), new("Search type", type)] } };
+        var issue = new Issue { Code = "striking-distance", Detail = "\"wash\" averages position 10" };
+        old.Issues.Add(issue);
+        old.Queries.Add(new() { Query = "wash", Position = 10, Impressions = 50 });
+        next.Queries.Add(new() { Query = "wash", Position = 4, Impressions = 50 });
+        Assert.Equal(comparable ? "Resolved" : "Unverified", One(next, old).Status);
+        old.Issues.Clear();
+        next.Issues.Add(issue);
+        old.Queries[0].Position = 4;
+        next.Queries[0].Position = 10;
+        Assert.Equal(comparable ? "New" : "Baseline", One(next, old).Status);
+        next.Gsc = null;
+        Assert.Equal("Baseline", One(next, old).Status);
+    }
+
+    [Fact]
+    public void Keyword_competition_tracks_pages_and_defers_missing_rechecks()
+    {
+        var old = Run(1);
+        var next = Run(2);
+        foreach (var run in new[] { old, next })
+        {
+            run.Pages.Add(Page(B));
+            run.KeywordHits.Add(new() { Keyword = "wash", Url = A, TitleHits = 1 });
+            run.KeywordHits.Add(new() { Keyword = "wash", Url = B, H1Hits = 1 });
+            run.Issues.Add(new() { Code = "keyword-cannibalization", Url = B, Detail = "wash is targeted by A, B" });
+        }
+        next.Pages.Add(Page(C));
+        next.KeywordHits[1].Url = C;
+        var change = One(next, old);
+        Assert.Equal(C, Assert.Single(change.Added));
+        Assert.Equal(B, Assert.Single(change.Unverified));
+        Assert.Null(change.NetChange);
+        next.KeywordHits.Add(new() { Keyword = "wash", Url = B, BodyCount = 1 });
+        Assert.Equal(B, Assert.Single(One(next, old).Removed));
     }
 }

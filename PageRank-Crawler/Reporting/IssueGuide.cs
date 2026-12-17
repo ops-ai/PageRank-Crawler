@@ -24,7 +24,7 @@ public static class IssueGuide
         ["duplicate-h1"] = ("Several indexable pages share the same main heading.", "Give each page its own H1."),
         ["crawl-trap"] = ("One URL pattern produces a very large number of addresses.", "Block the variants or point them at one canonical URL."),
         ["near-duplicate"] = ("Two pages have almost the same text.", "Make each page distinct, or keep one of them."),
-        ["keyword-cannibalization"] = ("More than one indexable page has every word of this keyword in its title or H1.", "Choose one page for the keyword and reword the others."),
+        ["keyword-cannibalization"] = ("More than one indexable page has every word of this keyword in its title or H1.", "Do these pages compete for the same search intent, serve distinct local stores or simply share brand wording?"),
         ["keyword-without-page"] = ("No indexable page has every word of this keyword in its title, H1 or URL.", "Choose or create a page for it, or drop the keyword from keywords.txt."),
         ["keyword-on-low-pagerank-page"] = ("The page that targets this keyword receives less internal link weight than most pages.", "Link to it from stronger pages."),
         ["missing-structured-data"] = ("The page lacks structured data that the configuration expects.", "Add the missing schema type."),

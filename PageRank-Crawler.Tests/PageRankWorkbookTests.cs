@@ -106,4 +106,93 @@ public class PageRankWorkbookTests
         }
         finally { folder.Delete(true); }
     }
+
+    [Fact]
+    public void Competition_uses_exact_distinct_indexable_title_or_H1_evidence_in_every_sheet()
+    {
+        var run = Run();
+        const string term = "wash \"north\"";
+        const string a = Site + "/A", b = Site + "/B", other = Site + "/other";
+        run.Pages = [new() { Url = Site, Indexable = true }, new() { Url = a, Indexable = true },
+            new() { Url = b, Indexable = true }, new() { Url = other }];
+        run.KeywordHits = [
+            new() { Keyword = term, Url = Site, Score = 90, UrlHits = 1 },
+            new() { Keyword = term, Url = other, TitleHits = 1 },
+            new() { Keyword = term, Url = b, H1Hits = 1 },
+            new() { Keyword = term, Url = a, TitleHits = 1 },
+            new() { Keyword = term, Url = b, TitleHits = 1 },
+            new() { Keyword = term.ToUpperInvariant(), Url = Site, TitleHits = 1 }
+        ];
+        run.Issues = [new() { Code = "keyword-cannibalization", Url = Site, Detail = $"{term} is targeted by {b}, {a}" }];
+        var f = Assert.Single(FindingBuilder.Build(run));
+        Assert.Equal(term, f.Subject);
+        Assert.Equal([a, b], f.PageUrls);
+        Assert.Contains("intent", f.Action);
+        Assert.Single(f.Issues);
+        run.KeywordHits.Reverse();
+        run.Pages.Reverse();
+        run.Issues[0].Detail = $"{term} is targeted by {a}, {b}";
+        var reversed = Assert.Single(FindingBuilder.Build(run));
+        Assert.Equal(f.Id, reversed.Id);
+        Assert.Equal(f.Evidence.ToArray(), reversed.Evidence);
+        using var book = Export(run);
+        var sheets = book.Workbook.Worksheets;
+        Assert.Equal("2", sheets["Needs Review"].Cells["D5"].Text);
+        Assert.Equal("2", Value(sheets["Keyword Targeting"], 2, "CompetingPages").Text);
+        Assert.Equal(2, sheets["Issue Detail"].Dimension.End.Row);
+        Assert.Equal(Site, Value(sheets["Issue Detail"], 2, "Url").Text);
+        Assert.Equal(6, sheets["Affected Pages"].Dimension.End.Row);
+        Assert.Equal(a, sheets["Affected Pages"].Cells["C5"].Text);
+        Assert.Equal(b, sheets["Affected Pages"].Cells["C6"].Text);
+        for (int i = 5; i <= 8; i++)
+            Assert.Equal(sheets["PageRank"].Cells[i, 2].Text is a or b ? f.Id : "",
+                Value(sheets["PageRank"], i, "Evidence IDs").Text);
+        Assert.Equal(2, Assert.Single(FindingHistory.Compare(run, [])).ObservedPages);
+
+        run.KeywordHits.Clear();
+        var legacy = Assert.Single(FindingBuilder.Build(run));
+        Assert.Empty(legacy.PageUrls);
+        Assert.Contains("unavailable", Assert.Single(legacy.Evidence).Limit);
+    }
+
+    [Fact]
+    public void Missing_scores_are_unknown_in_decisions_and_legacy_high_rank_rows_are_coverage_only()
+    {
+        var run = Run();
+        run.GscImported = true;
+        run.Pages = [new() { Url = Site, Indexable = true, HasSearchPerformanceRow = true }];
+        run.Issues = [new() { Code = "high-pagerank-low-impressions", Url = Site },
+            new() { Code = "missing-title", Url = Site }];
+        var ranked = Assert.Single(FindingPriority.Rank(run, FindingBuilder.Build(run)));
+        Assert.Null(ranked.SourcePageRank);
+        Assert.Contains("PageRank unknown", ranked.Explanation);
+        using var book = Export(run);
+        foreach (var name in new[] { "Issue Detail", "Opportunities" })
+            Assert.Contains("Coverage only", Value(book.Workbook.Worksheets[name], 2, "Decision").Text);
+    }
+
+    [Fact]
+    public void Empty_page_rank_still_explains_scores()
+    {
+        using var book = Export(Run());
+        var sheet = book.Workbook.Worksheets["PageRank"];
+        Assert.Contains("No crawl URLs", sheet.Cells["A2"].Text);
+        Assert.Contains("Google", sheet.Cells["A2"].Text);
+        Assert.Contains("Indexable PageRank", sheet.Cells["A3"].Text);
+    }
+
+    [Fact]
+    public void An_unscored_target_is_not_a_measured_low_rank_page()
+    {
+        var run = Run();
+        run.Pages = [new() { Url = Site, Indexable = true }, .. Enumerable.Range(1, 4).Select(i =>
+            new SnapshotPage { Url = Site + "/" + i, Indexable = true, IndexablePageRank = .25 })];
+        run.KeywordHits.Add(new() { Keyword = "wash", Url = Site, TitleHits = 1 });
+        Analysis.IssueDetector.RefreshRankIssues(run, ["wash"]);
+        Assert.Empty(run.Issues);
+        run.Issues.Add(new() { Code = "keyword-on-low-pagerank-page", Url = Site, Detail = "\"wash\" is targeted here" });
+        Assert.Empty(FindingBuilder.Build(run));
+        using var book = Export(run);
+        Assert.Contains("Coverage only", Value(book.Workbook.Worksheets["Issue Detail"], 2, "Decision").Text);
+    }
 }

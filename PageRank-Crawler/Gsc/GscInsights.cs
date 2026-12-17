@@ -186,9 +186,9 @@ public static class GscInsights
 
     private static IEnumerable<Issue> Build(RunSnapshot snapshot, GscConfig config, UrlNormalizer normalizer, IReadOnlyCollection<string> keywords, HashSet<string> crawled)
     {
-        var indexableRanks = snapshot.Pages.Where(page => page.Indexable).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
+        var indexableRanks = snapshot.Pages.Where(page => page.HasIndexablePageRank).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
         var highRank = indexableRanks.Count == 0 ? double.MaxValue : indexableRanks[Math.Clamp((int)Math.Ceiling(indexableRanks.Count * 0.8) - 1, 0, indexableRanks.Count - 1)];
-        foreach (var page in snapshot.Pages.Where(page => page.Indexable && page.HasSearchPerformanceRow == true &&
+        foreach (var page in snapshot.Pages.Where(page => page.HasIndexablePageRank && page.HasSearchPerformanceRow == true &&
             page.IndexablePageRank >= highRank && page.Impressions < config.LowImpressionThreshold))
             yield return new Issue { Code = "high-pagerank-low-impressions", Url = page.Url, Detail = $"Indexable PageRank {page.IndexablePageRank:0.0000} with {page.Impressions:0} impressions" };
 

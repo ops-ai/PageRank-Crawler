@@ -308,6 +308,9 @@ public sealed class SnapshotPage
 
     public double IndexablePageRank { get; set; }
 
+    // The graph has a positive base score. Zero is the legacy default when no score was saved.
+    internal bool HasIndexablePageRank => !GscOnly && Indexable && IndexablePageRank > 0;
+
     public int InboundLinks { get; set; }
 
     public int OutboundLinks { get; set; }

@@ -218,11 +218,13 @@ public sealed class NeighborhoodPlannerTests
         Assert.Equal("Defer", Assert.Single(NeighborhoodPlanner.Build(run, inputs, Stores)).Decision);
     }
 
-    [Fact]
-    public void News_page_with_store_link_is_not_a_directory()
+    [Theory]
+    [InlineData("Columbus news")]
+    [InlineData("Columbus stores close for snow")]
+    public void News_page_with_store_link_is_not_a_directory(string title)
     {
         var run = Crawl();
-        run.Pages[0].Title = "Columbus news";
+        run.Pages[0].Title = title;
         var plan = Plan(run, Local);
         Assert.Equal("Defer", plan.Decision);
         Assert.Empty(plan.ParentUrl);

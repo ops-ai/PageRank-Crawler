@@ -14,11 +14,15 @@ public sealed record RankedFinding(Finding Finding, string Impact, string Explan
 
 public static class FindingPriority
 {
-    public static IReadOnlyList<RankedFinding> Rank(RunSnapshot run, IReadOnlyList<Finding> findings)
+    public static IReadOnlyList<RankedFinding> Rank(RunSnapshot run, IReadOnlyList<Finding> findings) =>
+        Rank(run, findings, StoreCoverage.Build(run, new()));
+
+    internal static IReadOnlyList<RankedFinding> Rank(RunSnapshot run, IReadOnlyList<Finding> findings,
+        IReadOnlyList<StoreSite> sites)
     {
         var pages = run.Pages.ToDictionary(p => p.Url, StringComparer.Ordinal);
         var measured = run.Pages.Any(p => !p.GscOnly && p.ClickDepth >= 0);
-        var advisor = new RepairAdvisor(run);
+        var advisor = new RepairAdvisor(run, sites);
         return findings.Select(f => Assess(f, pages, measured, advisor))
             .OrderByDescending(r => r.Impact switch { "High" => 2, "Medium" => 1, _ => 0 })
             .ThenByDescending(r => r.Finding.PageCount)
@@ -38,7 +42,7 @@ public static class FindingPriority
         var search = sources.Where(p => p.HasSearchPerformanceRow == true).ToArray();
         double? clicks = search.Length > 0 ? search.Sum(p => p.Clicks) : null;
         double? impressions = search.Length > 0 ? search.Sum(p => p.Impressions) : null;
-        var rank = crawled.Max(p => (double?)p.PageRank);
+        var rank = crawled.Max(PageRankSheet.Raw);
         var depth = crawled.Where(p => p.ClickDepth >= 0).Min(p => (int?)p.ClickDepth);
         var impact = finding.List == WorkList.Review ? "Review"
             : depth.HasValue || clicks > 0 ? "High" : "Medium";
