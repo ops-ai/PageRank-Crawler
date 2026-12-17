@@ -12,17 +12,19 @@ public static class ExcelReport
     public static void Write(RunSnapshot snapshot, string path) => WriteCopies(snapshot, [path]);
 
     internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths, NeighborhoodInputs? inputs = null,
-        IReadOnlyList<HistoryRow>? history = null)
+        IReadOnlyList<HistoryRow>? history = null, CancellationToken cancellationToken = default, Action? beforeCommit = null)
     {
         if (paths.Count is < 1 or > 2)
             throw new ArgumentException("Specify one or two report paths.", nameof(paths));
 
+        cancellationToken.ThrowIfCancellationRequested();
         var destinations = paths.Select(Path.GetFullPath).ToArray();
         var staged = destinations.Select(path =>
             Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.xlsx")).ToArray();
         try
         {
             Render(snapshot, staged[0], inputs ?? new(), history);
+            cancellationToken.ThrowIfCancellationRequested();
             using (var check = new ExcelPackage(new FileInfo(staged[0])))
             {
                 var sheets = check.Workbook.Worksheets;
@@ -34,14 +36,22 @@ public static class ExcelReport
                     throw new InvalidDataException("Crawl Summary contents do not match the rendered worksheets.");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            // Unix renames may succeed even while another .NET process has exclusive access.
+            foreach (var path in destinations)
+                if (File.Exists(path)) File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete).Dispose();
+
             if (paths.Count == 1)
             {
+                beforeCommit?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
                 File.Move(staged[0], destinations[0], overwrite: true);
                 return;
             }
 
             File.Copy(staged[0], staged[1]);
-            PublishPair(staged, destinations);
+            cancellationToken.ThrowIfCancellationRequested();
+            PublishPair(staged, destinations, cancellationToken, beforeCommit);
         }
         finally
         {
@@ -49,7 +59,7 @@ public static class ExcelReport
         }
     }
 
-    private static void PublishPair(string[] staged, string[] destinations)
+    private static void PublishPair(string[] staged, string[] destinations, CancellationToken cancellationToken, Action? beforeCommit)
     {
         // Keep the old first report until both sibling renames succeed.
         var backup = staged[0] + ".bak";
@@ -59,6 +69,8 @@ public static class ExcelReport
 
         try
         {
+            beforeCommit?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(staged[1], destinations[1], overwrite: true);
         }
         catch

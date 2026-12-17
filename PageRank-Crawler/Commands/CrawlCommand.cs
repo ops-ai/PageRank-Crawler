@@ -70,16 +70,13 @@ public static class CrawlCommand
             CrawlAnalyzer.ApplyScores(snapshot, scores, keywords);
             logger.LogInformation("Wrote the crawl to Neo4j");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger.LogError(ex, "Neo4j was not updated. The Excel report and run snapshot were still written.");
+            logger.LogError(ex, "Neo4j was not updated. Continuing with local scores.");
         }
 
-        await RunSnapshotStore.SaveAsync(snapshot, runDirectory, cancellationToken).ConfigureAwait(false);
-        var reportPath = Path.Combine(Directory.GetCurrentDirectory(), $"{start.Host}.xlsx");
-        ExcelReport.Write(snapshot, reportPath);
-        ExcelReport.Write(snapshot, Path.Combine(runDirectory, $"{start.Host}.xlsx"));
-        logger.LogInformation("Wrote {Report}", reportPath);
+        await ReportPublisher.SaveAndPublishAsync(snapshot, RunsRoot(config), runDirectory,
+            config.Crawl.NeighborhoodFile, logger, cancellationToken).ConfigureAwait(false);
         foreach (var group in snapshot.Issues.GroupBy(issue => issue.Code).OrderByDescending(group => group.Count()))
             logger.LogInformation("{Count} {Code}", group.Count(), group.Key);
     }

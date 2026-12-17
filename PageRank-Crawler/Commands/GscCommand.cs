@@ -24,6 +24,7 @@ public static class GscCommand
             ?? throw new InvalidOperationException("No crawl snapshot was found. Run a crawl before importing Search Console data.");
 
         var snapshot = RunSnapshotStore.Load(latest);
+        var original = ReportPublisher.Version(snapshot);
         var keywords = CrawlCommand.LoadKeywords(config, logger);
         var normalizer = new UrlNormalizer(new Uri(snapshot.StartUrl), config.Crawl.IgnoredQueryParameters, config.Crawl.HostAliases);
         var candidates = snapshot.Pages
@@ -53,16 +54,13 @@ public static class GscCommand
             await store.UpdateGscAsync(snapshot, cancellationToken).ConfigureAwait(false);
             logger.LogInformation("Wrote Search Console metrics to Neo4j");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogError(ex, "Neo4j was not updated with Search Console metrics.");
         }
 
         var runDirectory = Path.GetDirectoryName(latest) ?? CrawlCommand.RunsRoot(config);
-        await RunSnapshotStore.SaveAsync(snapshot, runDirectory, cancellationToken).ConfigureAwait(false);
-        var reportPath = Path.Combine(Directory.GetCurrentDirectory(), $"{snapshot.Host}.xlsx");
-        ExcelReport.Write(snapshot, reportPath);
-        ExcelReport.Write(snapshot, Path.Combine(runDirectory, $"{snapshot.Host}.xlsx"));
-        logger.LogInformation("Updated {Report} with Search Console data", reportPath);
+        await ReportPublisher.SaveAndPublishAsync(snapshot, CrawlCommand.RunsRoot(config), runDirectory,
+            config.Crawl.NeighborhoodFile, logger, cancellationToken, original).ConfigureAwait(false);
     }
 }

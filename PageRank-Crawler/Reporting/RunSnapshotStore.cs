@@ -11,7 +11,7 @@ public static class RunSnapshotStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public static async Task SaveAsync(RunSnapshot snapshot, string runDirectory, CancellationToken cancellationToken)
+    public static async Task SaveAsync(RunSnapshot snapshot, string runDirectory, CancellationToken cancellationToken, bool updateLatest = true)
     {
         Directory.CreateDirectory(runDirectory);
         var snapshotPath = Path.Combine(runDirectory, "snapshot.json");
@@ -22,9 +22,9 @@ public static class RunSnapshotStore
         {
             await using (var stream = File.Create(snapshotPath + suffix))
                 await JsonSerializer.SerializeAsync(stream, snapshot, JsonOptions, cancellationToken).ConfigureAwait(false);
-            File.Copy(snapshotPath + suffix, latest + suffix);
+            if (updateLatest) File.Copy(snapshotPath + suffix, latest + suffix);
             File.Move(snapshotPath + suffix, snapshotPath, true);
-            File.Move(latest + suffix, latest, true);
+            if (updateLatest) File.Move(latest + suffix, latest, true);
         }
         finally
         {
