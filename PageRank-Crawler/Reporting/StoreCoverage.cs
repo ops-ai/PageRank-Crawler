@@ -1,0 +1,229 @@
+using System.Globalization;
+using OfficeOpenXml;
+using PageRank_Crawler.Evidence;
+using PageRank_Crawler.Models;
+using PageRank_Crawler.Visibility;
+
+namespace PageRank_Crawler.Reporting;
+
+internal sealed record StoreSite(string Id, string Brand, string Url, string Address, double? Latitude,
+    double? Longitude, bool Eligible, string Reason, string Source, DateTimeOffset? ObservedAt);
+
+internal static class StoreCoverage
+{
+    // Page failures apply to this URL. Identity, coordinate and operating holds follow the physical site.
+    private sealed class Candidate(string url)
+    {
+        public string Url { get; } = url;
+        public SnapshotPage? Page;
+        public InventoryStore? Store;
+        public List<VisibilityFinding> Visibility = [];
+        public HashSet<string> Ids = [];
+        public HashSet<string> Holds = [];
+        public HashSet<string> Sources = [];
+        public string Brand = "";
+        public string Address = "";
+        public (double Lat, double Lng)? Point;
+        public string Failure = "";
+        public string Id => Ids.Count == 1 ? Ids.Single() : Url;
+    }
+
+    internal static IReadOnlyList<StoreSite> Build(RunSnapshot run, NeighborhoodInputs inputs)
+    {
+        inputs.ValidateTargets(run);
+        var rows = new Dictionary<string, Candidate>();
+        Candidate At(string url)
+        {
+            if (!rows.TryGetValue(url, out var row)) rows.Add(url, row = new(url));
+            return row;
+        }
+
+        foreach (var store in inputs.Stores)
+        {
+            var row = At(store.Url);
+            row.Store = store;
+            row.Ids.Add(store.LocationId);
+            row.Sources.Add($"{store.Source} @ {store.ObservedAt:O}");
+            if (!store.Active) row.Holds.Add("Inactive");
+        }
+        if (run.Visibility is { } visibility)
+        {
+            foreach (var url in visibility.StoreUrls) At(url);
+            foreach (var finding in visibility.Findings.Where(f => f.Check == 2 && f.ObservedAt != default))
+            {
+                // StoreChecks emits "store ID | profile ID | URL" for the closure comparison.
+                var parts = finding.Subject.Split(" | ", 3, StringSplitOptions.TrimEntries);
+                if (parts.Length != 3 || parts[0].Length == 0) continue;
+                var row = At(parts[2]);
+                row.Ids.Add(parts[0]);
+                row.Visibility.Add(finding);
+                row.Sources.Add($"{finding.Source} @ {finding.ObservedAt:O}");
+                if (Closed(finding.Evidence)) row.Holds.Add("Closed");
+            }
+        }
+        foreach (var page in run.Pages)
+            if (rows.ContainsKey(page.Url) || page.Study.Any(r => r.Kind is "owner" or "location" or "locationGeo"))
+                At(page.Url).Page = page;
+
+        foreach (var row in rows.Values) ReadPage(run, row);
+        // A noncanonical page can carry the only saved owner or closure evidence.
+        foreach (var row in rows.Values)
+        {
+            if (row.Page is not { CanonicalDiffers: false } page || page.Canonical == row.Url ||
+                !rows.TryGetValue(page.Canonical, out var target) || target.Page?.Canonical != target.Url ||
+                !NeighborhoodInputs.Internal(run, row.Url) || !NeighborhoodInputs.Internal(run, target.Url)) continue;
+            target.Ids.UnionWith(row.Ids);
+            row.Ids.UnionWith(target.Ids);
+            if (row.Ids.Count == 0) row.Ids.Add(target.Url);
+        }
+        var byId = rows.Values.SelectMany(r => r.Ids.Select(id => (id, r))).ToLookup(t => t.id, t => t.r);
+        foreach (var group in byId)
+        {
+            if (group.Any(r => r.Ids.Count > 1)) Hold(group, "Ambiguous store identity");
+            if (group.Where(r => r.Point != null).Select(r => r.Point).Distinct().Count() > 1)
+                Hold(group, "Conflicting coordinates");
+            if (group.Select(r => r.Brand).Where(b => b.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+                Hold(group, "Conflicting brands");
+        }
+
+        // Never join a roster by proximity. Exact duplicate points or addresses need one identity.
+        var physical = rows.Values.Where(r => r.Point != null);
+        foreach (var group in physical.GroupBy(r => r.Point)) CheckIdentity(group);
+        foreach (var group in physical.Where(r => r.Address.Length > 0)
+            .GroupBy(r => NeighborhoodInputs.Normalize(r.Address))) CheckIdentity(group);
+
+        var sites = new List<StoreSite>();
+        foreach (var group in rows.Values.GroupBy(r => r.Id).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            var holds = group.SelectMany(r => r.Holds).Distinct().ToArray();
+            var sources = string.Join(" | ", group.SelectMany(r => r.Sources).Distinct());
+            var chosen = false;
+            foreach (var row in group.OrderByDescending(r => r.Store != null).ThenBy(r => r.Url, StringComparer.Ordinal))
+            {
+                var reason = string.Join("; ", holds.Append(row.Failure).Where(s => s != ""));
+                if (reason == "" && chosen) reason = "Duplicate page for this site";
+                chosen |= reason == "";
+                var date = row.Page != null ? run.CrawledAt :
+                    row.Store?.ObservedAt ?? row.Visibility.Max(f => (DateTimeOffset?)f.ObservedAt);
+                sites.Add(new(row.Id, row.Brand, row.Url, row.Address, row.Point?.Lat, row.Point?.Lng,
+                    reason == "", reason, sources, date == default(DateTimeOffset) ? null : date));
+            }
+        }
+        return sites;
+    }
+
+    private static bool Closed(string evidence)
+    {
+        var parts = evidence.Split(';', StringSplitOptions.TrimEntries);
+        return parts.Any(p => p.Equals("expected open False", StringComparison.OrdinalIgnoreCase)
+            || (p.StartsWith("Profile status ", StringComparison.OrdinalIgnoreCase)
+                && p.EndsWith("closed", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static void Hold(IEnumerable<Candidate> rows, string reason)
+    {
+        foreach (var row in rows) row.Holds.Add(reason);
+    }
+
+    private static void CheckIdentity(IEnumerable<Candidate> rows)
+    {
+        var group = rows.ToArray();
+        if (group.Length < 2) return;
+        if (group.SelectMany(r => r.Ids).Distinct().Count() > 1 ||
+            group.Select(r => r.Point).Distinct().Count() > 1 ||
+            group.Select(r => r.Brand).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1 ||
+            group.Select(r => NeighborhoodInputs.Normalize(r.Address)).Where(a => a != "").Distinct().Count() > 1)
+        {
+            Hold(group, "Ambiguous physical identity");
+            return;
+        }
+
+        var id = group.SelectMany(r => r.Ids).FirstOrDefault()
+            ?? group.Select(r => r.Url).Order(StringComparer.Ordinal).First();
+        foreach (var row in group) row.Ids.Add(id);
+    }
+
+    private static void ReadPage(RunSnapshot run, Candidate row)
+    {
+        row.Brand = row.Store?.BrandId ?? "";
+        row.Address = row.Store?.Address ?? "";
+        if (row.Page is not { } page)
+        {
+            row.Failure = "Missing page";
+            return;
+        }
+
+        var owners = page.Study.Where(r => r.Kind == "owner").ToList();
+        var locations = page.Study.Where(r => r.Kind == "location").ToList();
+        var geo = page.Study.Where(r => r.Kind == "locationGeo").ToList();
+        var addresses = page.Study.Where(r => r.Kind == "address").ToList();
+        if (owners.Count == 0 && row.Store == null) row.Sources.Add("Crawl only");
+        foreach (var record in owners.Concat(locations).Concat(geo).Concat(addresses))
+            if (record.Source.Length > 0) row.Sources.Add(record.Source);
+
+        var brands = owners.Select(o => Value(o, "brandId")).Append(row.Brand)
+            .Where(b => b != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (brands.Length > 1) row.Holds.Add("Conflicting brands");
+        foreach (var owner in owners)
+        {
+            var id = Value(owner, "locationId");
+            if (id.Length > 0) row.Ids.Add(id);
+            if (bool.TryParse(Value(owner, "active"), out var active) && !active) row.Holds.Add("Inactive");
+        }
+
+        var names = locations.Select(l => Value(l, "name")).Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var streets = addresses.Select(a => string.Join(", ", new[] { "street", "locality", "region", "postalCode", "countryCode" }
+            .Select(key => Value(a, key)).Where(s => s != ""))).Where(s => s != "")
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (names.Length > 1 || streets.Length > 1)
+        {
+            row.Failure = "Directory or multiple businesses";
+            return;
+        }
+        row.Brand = brands.FirstOrDefault() ?? names.FirstOrDefault() ?? "";
+        if (row.Address == "") row.Address = streets.FirstOrDefault() ?? "";
+        if (new[] { page.Title, page.H1 }.Any(s => s.Contains("coming soon", StringComparison.OrdinalIgnoreCase)))
+            row.Holds.Add("Coming soon");
+        if (new[] { page.Title, page.H1 }.Any(s =>
+            s.Contains("permanently closed", StringComparison.OrdinalIgnoreCase) ||
+            s.Contains("temporarily closed", StringComparison.OrdinalIgnoreCase)))
+            row.Holds.Add("Closed");
+        if (!NeighborhoodInputs.Internal(run, row.Url)) row.Failure = "External or unsafe URL";
+        else if (page.GscOnly || page.StatusCode != 200) row.Failure = $"No HTTP 200 page ({page.StatusCode})";
+        else if (!page.Indexable) row.Failure = "Not indexable";
+        else if (page.Canonical != row.Url || page.CanonicalDiffers || (page.FinalUrl != "" && page.FinalUrl != row.Url))
+            row.Failure = "Not self-canonical or redirected";
+        else if (geo.Count == 0) row.Failure = "Missing coordinates";
+
+        var points = geo.Select(Point).Distinct().ToArray();
+        if (points.Contains(null)) row.Holds.Add("Invalid coordinates");
+        else if (points.Length > 1) row.Holds.Add("Conflicting coordinates");
+        else row.Point = points.FirstOrDefault();
+    }
+
+    private static string Value(EvidenceRecord record, string key) => record.Values.GetValueOrDefault(key, "").Trim();
+
+    private static (double, double)? Point(EvidenceRecord record)
+    {
+        // PublisherAnalysis stores integer degrees scaled by 10^7, also 10^6 on older data.
+        var e7 = record.Values.ContainsKey("latE7") || record.Values.ContainsKey("lngE7");
+        var scale = e7 ? 1e7 : 1e6;
+        if (int.TryParse(Value(record, e7 ? "latE7" : "latE6"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var lat)
+            && int.TryParse(Value(record, e7 ? "lngE7" : "lngE6"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var lng)
+            && Math.Abs(lat / scale) <= 90 && Math.Abs(lng / scale) <= 180)
+            return (lat / scale, lng / scale);
+        return null;
+    }
+
+    internal static void Write(ExcelPackage package, IReadOnlyList<StoreSite> sites)
+    {
+        if (sites.Count == 0) return;
+        ExcelReport.Add(package, "Store Coverage", sites.Select(s => new
+        {
+            s.Id, s.Brand, s.Eligible, s.Reason, s.Address, s.Url, s.Latitude, s.Longitude,
+            ObservedAt = s.ObservedAt?.ToString("O"), s.Source
+        }));
+    }
+}

@@ -11,7 +11,7 @@ public static class ExcelReport
 
     public static void Write(RunSnapshot snapshot, string path) => WriteCopies(snapshot, [path]);
 
-    internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths)
+    internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths, NeighborhoodInputs? inputs = null)
     {
         if (paths.Count is < 1 or > 2)
             throw new ArgumentException("Specify one or two report paths.", nameof(paths));
@@ -21,7 +21,7 @@ public static class ExcelReport
             Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.xlsx")).ToArray();
         try
         {
-            Render(snapshot, staged[0]);
+            Render(snapshot, staged[0], inputs ?? new());
             using (var check = new ExcelPackage(new FileInfo(staged[0])))
             {
                 var sheets = check.Workbook.Worksheets;
@@ -70,7 +70,7 @@ public static class ExcelReport
         if (existing) File.Delete(backup);
     }
 
-    private static void Render(RunSnapshot snapshot, string path)
+    private static void Render(RunSnapshot snapshot, string path, NeighborhoodInputs inputs)
     {
         EnsureLicense();
         using var stream = new FileStream(path, FileMode.CreateNew);
@@ -80,6 +80,8 @@ public static class ExcelReport
         var findings = FindingBuilder.Build(snapshot);
         ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings));
         var summary = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
+        var sites = StoreCoverage.Build(snapshot, inputs);
+        StoreCoverage.Write(package, sites);
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
         var issues = snapshot.Issues.Select(issue =>
@@ -155,7 +157,7 @@ public static class ExcelReport
         }
 
         ReferenceSheets.Write(package, snapshot);
-        AddSummary(package, summary, snapshot, issues.Count(i => i.ID == null));
+        AddSummary(package, summary, snapshot, issues.Count(i => i.ID == null), inputs);
         package.Save();
     }
 
@@ -189,7 +191,7 @@ public static class ExcelReport
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
     }
 
-    private static void AddSummary(ExcelPackage package, ExcelWorksheet sheet, RunSnapshot snapshot, int unmeasured)
+    private static void AddSummary(ExcelPackage package, ExcelWorksheet sheet, RunSnapshot snapshot, int unmeasured, NeighborhoodInputs inputs)
     {
         sheet.TabColor = WorkbookNavigation.Navy;
         sheet.View.ShowGridLines = false;
@@ -259,6 +261,9 @@ public static class ExcelReport
         if (snapshot.Visibility != null)
             Line("Visibility observations", snapshot.Visibility.Findings.Count);
         else Note("Visibility check coverage is unavailable for this snapshot.");
+        if (inputs.Areas.Count == 0) Note("No neighborhood inventory supplied. Geographic discovery is unavailable.");
+        if (inputs.Stores.Count == 0 && !snapshot.Pages.Any(p => p.Study.Any(r => r.Kind == "owner")))
+            Note("Store coverage uses crawl evidence only, plus any saved visibility checks. No independent store inventory supplied.");
         if (snapshot.OptionalImports == null) Note("Optional import coverage is unavailable for this snapshot.");
         if (snapshot.GscImported)
             Line("Breakdown / query coverage rows (first 10,000 of each in workbook)", $"{snapshot.SearchBreakdowns.Count} / {snapshot.QueryCoverage.Count}");

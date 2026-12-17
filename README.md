@@ -78,7 +78,7 @@ dotnet run --project PageRank-Crawler -- diff
 dotnet run --project PageRank-Crawler -- whatif edits.csv
 ```
 
-Use `report <snapshot.json> <output.xlsx>` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and uses only the data already captured without fetching new imports.
+Use `report <snapshot.json> <output.xlsx> [--neighborhoods <file>]` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and reads only saved data and any local neighborhood file.
 
 `diff` compares the two newest snapshots for a host (`diff example.com`) or two `snapshot.json` paths. `whatif` reads a CSV and recomputes indexable PageRank without crawling again:
 
@@ -87,6 +87,30 @@ action,from,to
 add,https://example.com/about,https://example.com/locations/dallas
 remove,https://example.com/locations/dallas,https://example.com/locations/dallas?page=2
 ```
+
+### Store coverage and neighborhood inputs
+
+Set `Crawl:NeighborhoodFile` or override it for replay with `--neighborhoods neighborhoods.json`. Edit and keep that local file between exports. Replay reads it without live geocoding and leaves it unchanged. Missing optional data appears in Crawl Summary. A malformed explicit file stops export before the report is replaced.
+
+```json
+{
+  "version": 1,
+  "areas": [
+    {"id":"oh-cmh-short-north","city":"Columbus","region":"OH","country":"US","name":"Short North","latitude":39.9753832,"longitude":-83.004769,"source":"https://shortnorth.org/locations/goodale-park-2/","asOf":"2026-12-16"}
+  ],
+  "selected": ["oh-cmh-short-north"],
+  "manual": [],
+  "stores": [],
+  "localEvidence": []
+}
+```
+
+- Supply named points in decimal degrees with a source and ISO date per area. Use a dated city inventory or a validated, attributed extract such as [GeoNames populated-place sections](https://www.geonames.org/US/statistics.html). Confirm each city association independently of store distance. Use landmarks as reference points. They do not define neighborhood boundaries.
+- Add area IDs to `selected` or supply new points in `manual` using the same fields. Stable IDs must agree on country, region, city and name. Case and whitespace variations of this key merge across sources. Distinct markets stay separate. The first imported point takes precedence and coordinate disagreements are flagged.
+- Each optional `stores` entry requires unique `locationId` and `url`, plus `brandId`, `address`, boolean `active`, `observedAt` (ISO timestamp with UTC offset) and `source`. Use the same stable store IDs as the captured owner and visibility records.
+- Each optional `localEvidence` entry requires a known `areaId`, `source`, `asOf` (ISO date), `difference` (a verified useful local detail) and proposed `parentUrl`. Supply one record per area. Store and parent URLs must be normalized absolute HTTP(S) URLs on the snapshot host without credentials, sensitive parameters or fragments.
+
+**Store Coverage** uses the snapshot's owner, location, address and locationGeo study records, the optional store inventory and dated visibility check 2. It joins by store ID or canonical URL, counts a physical site once and lists excluded pages separately. Without independent inventory, crawl-only coverage can miss stores. The publisher business name is the fallback brand label. A candidate needs an internal, indexable, self-canonical HTTP 200 page with one valid coordinate pair. Review missing pages, directories, conflicts, inactive sites, closures and coming-soon headings before publication. Eligibility alone cannot confirm operating status.
 
 ## Search Console
 

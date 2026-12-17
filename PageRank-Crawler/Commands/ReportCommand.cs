@@ -7,8 +7,8 @@ public static class ReportCommand
 {
     public static void Run(AppConfig config, string[] args)
     {
-        if (args.Length != 2 || args.Any(string.IsNullOrWhiteSpace))
-            throw new ArgumentException("Usage: report <snapshot.json> <output.xlsx>");
+        if (args.Length is not (2 or 4) || (args.Length == 4 && args[2] != "--neighborhoods") || args.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("Usage: report <snapshot.json> <output.xlsx> [--neighborhoods <file>]");
 
         var input = Path.GetFullPath(args[0]);
         var output = Path.GetFullPath(args[1]);
@@ -16,7 +16,12 @@ public static class ReportCommand
             FileAliases(input).Intersect(FileAliases(output), StringComparer.OrdinalIgnoreCase).Any())
             throw new ArgumentException("Choose an .xlsx output path distinct from the snapshot.");
 
-        ExcelReport.Write(RunSnapshotStore.Load(input), output);
+        var file = args.Length == 4 ? args[3] : config.Crawl.NeighborhoodFile;
+        if (!string.IsNullOrWhiteSpace(file) &&
+            FileAliases(Path.GetFullPath(file)).Intersect(FileAliases(output), StringComparer.OrdinalIgnoreCase).Any())
+            throw new ArgumentException("Choose an output path distinct from the neighborhood file.");
+
+        ExcelReport.WriteCopies(RunSnapshotStore.Load(input), [output], NeighborhoodInputs.Load(file));
     }
 
     // Replacing an intermediate link can redirect the input even if its final target is untouched.
