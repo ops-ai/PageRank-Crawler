@@ -220,4 +220,34 @@ public class RepairAndPriorityTests
         Assert.Equal(0.5, ranked.SourcePageRank);
         Assert.Equal(1, ranked.Clicks);
     }
+
+    [Fact]
+    public void An_article_link_does_not_confirm_a_slug_match()
+    {
+        var run = Run();
+        Store(run).Document = null;
+        run.Links.Single().From = Site + "/blog/grand-opening";
+        var candidate = Assert.Single(RepairAdvisor.Suggest(run, Broken(run, Old)));
+        Assert.Equal("Verify address", candidate.Label);
+        Assert.DoesNotContain("directory", candidate.Reason);
+    }
+
+    [Fact]
+    public void Roster_closure_is_a_warning_but_does_not_verify_an_unknown_profile()
+    {
+        var run = Run();
+        Store(run);
+        Profile(run, New, "A", "unknown");
+        var rows = run.Visibility!.Findings;
+        rows[0] = rows[0] with
+        {
+            Outcome = VisibilityReport.Missing,
+            Evidence = "Profile status unknown; expected open False; closure 6/1/2025 to reopening ; local date 1/2/2026."
+        };
+        var candidate = Assert.Single(RepairAdvisor.Suggest(run, Broken(run, Old)));
+        Assert.Equal("Verify status", candidate.Label);
+        Assert.Contains("roster", candidate.Reason, StringComparison.OrdinalIgnoreCase);
+        Profile(run, Site + "/former-store", "A", "open");
+        Assert.Empty(RepairAdvisor.Suggest(run, Broken(run, Site + "/former-store")));
+    }
 }

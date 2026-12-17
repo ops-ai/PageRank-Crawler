@@ -12,11 +12,12 @@ public sealed class RepairAdvisor
     {
         public (string Brand, string City, string Street) Route => (Brand, City, Street);
     }
-    private sealed record Profile(string Url, string Store, string Id, string? Warning);
+    private sealed record Profile(string Url, string Store, string Id, bool Identified, string? Warning);
     private sealed record Destination(SnapshotPage Page, Address? Address, bool Privacy);
 
     private readonly string host;
     private readonly ILookup<string, Profile> profiles;
+    private readonly ILookup<string, string> warningsByUrl;
     private readonly ILookup<string, SnapshotLink> links;
     private readonly ILookup<(string, string, string), Destination> byStreet;
     private readonly ILookup<string, Destination> byStore;
@@ -25,8 +26,10 @@ public sealed class RepairAdvisor
     internal RepairAdvisor(RunSnapshot run)
     {
         host = Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var start) ? start.Host : run.Host;
-        profiles = (run.Visibility?.Findings ?? []).Select(ReadProfile).OfType<Profile>()
-            .ToLookup(p => p.Url, StringComparer.Ordinal);
+        var observations = (run.Visibility?.Findings ?? []).Select(ReadProfile).OfType<Profile>().ToArray();
+        profiles = observations.Where(p => p.Identified).ToLookup(p => p.Url, StringComparer.Ordinal);
+        warningsByUrl = observations.Where(p => p.Warning != null)
+            .ToLookup(p => p.Url, p => p.Warning!, StringComparer.Ordinal);
         links = run.Links.Where(l => !l.External && !l.Nofollow && Internal(l.From))
             .ToLookup(l => l.To, StringComparer.Ordinal);
         var destinations = run.Pages.Where(p => p.StatusCode == 200 && !p.GscOnly && Internal(p.Url)
@@ -70,13 +73,13 @@ public sealed class RepairAdvisor
             var current = profiles[url].ToArray();
             var identities = original.Concat(current).Select(p => (p.Store, p.Id)).Distinct().Count();
             bool sameId = original.Length > 0 && current.Length > 0 && identities == 1;
-            result.Add(Qualify(candidate, address, sameId, identities > 1, original.Concat(current)));
+            result.Add(Qualify(candidate, address, sameId, identities > 1, warningsByUrl[target].Concat(warningsByUrl[url])));
         }
         return result;
     }
 
     private RepairCandidate Qualify(Destination destination, Address? failed, bool sameId,
-        bool identityConflict, IEnumerable<Profile> observations)
+        bool identityConflict, IEnumerable<string> statusWarnings)
     {
         var page = destination.Page;
         var actual = destination.Address;
@@ -107,7 +110,7 @@ public sealed class RepairAdvisor
                 }
                 else conflicts.Add($"Check the structured address ({line} {city}).");
             }
-            foreach (var link in links[page.Url].Where(l => l.From != page.Url).DistinctBy(l => l.AnchorText))
+            foreach (var link in links[page.Url].Where(IsDirectoryLink).DistinctBy(l => l.AnchorText))
             {
                 var anchor = Normalize(link.AnchorText);
                 if (anchor == street)
@@ -122,7 +125,7 @@ public sealed class RepairAdvisor
         }
         var headings = (page.Document?.Rendered?.Headings ?? [])
             .Concat(page.Document?.Raw?.Headings ?? []).Select(h => h.Value).Append(page.H1).Append(page.Title);
-        var warnings = observations.Select(p => p.Warning).OfType<string>()
+        var warnings = statusWarnings
             .Concat(headings.Select(s => Regex.Match(s,
                 @"\b(?:coming soon|opening soon|(?:temporarily |permanently )?closed|inactive)\b",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).Where(m => m.Success)
@@ -136,6 +139,18 @@ public sealed class RepairAdvisor
         if (sameId || supported)
             return new(page.Url, "Strong match", reason, "Confirm the store and test the link before publishing.");
         return new(page.Url, "Verify address", reason, "Verify the address independently before editing.");
+    }
+
+    // Only the parent listing in a store directory can corroborate a matching slug.
+    private static bool IsDirectoryLink(SnapshotLink link)
+    {
+        var source = new Uri(link.From);
+        var parent = source.AbsolutePath.TrimEnd('/');
+        var destination = new Uri(link.To).AbsolutePath.TrimEnd('/');
+        return source.Query.Length == 0 && destination.Length > 0
+            && parent == destination[..destination.LastIndexOf('/')]
+            && parent.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()
+                is "locations" or "stores" or "branches";
     }
 
     private static IEnumerable<(string Street, string City)> Addresses(SnapshotPage page)
@@ -158,12 +173,15 @@ public sealed class RepairAdvisor
             || row.Subject.Split(" | ") is not [var store, var id, var url]
             || string.IsNullOrWhiteSpace(store) || string.IsNullOrWhiteSpace(id) || id == "profile unassigned"
             || !row.Evidence.StartsWith("Profile status ", StringComparison.OrdinalIgnoreCase)) return null;
-        var status = Normalize(row.Evidence["Profile status ".Length..].Split(';')[0]);
-        if (status is "" or "unknown") return null;
-        var warning = status != "open" ? $"Profile status is {status}."
+        var fields = row.Evidence["Profile status ".Length..].Split(';', StringSplitOptions.TrimEntries);
+        var status = Normalize(fields[0]);
+        var identified = status is not ("" or "unknown");
+        var warning = identified && status != "open" ? $"Profile status is {status}."
             : row.Check == 2 && row.Outcome == VisibilityReport.Discrepancy
                 ? "Profile and expected opening status disagree." : null;
-        return new(url, store, id, warning);
+        if (row.Check == 2 && fields.Length > 1 && fields[1].Equals("expected open False", StringComparison.OrdinalIgnoreCase))
+            warning = $"The roster indicates a closure. {warning}".TrimEnd();
+        return new(url, store, id, identified, warning);
     }
 
     private bool Internal(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri)
