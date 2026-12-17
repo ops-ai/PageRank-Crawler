@@ -13,18 +13,18 @@ internal static class NeighborhoodSheets
     {
         var names = plans.GroupBy(p => p.Area.Name, StringComparer.OrdinalIgnoreCase)
             .SelectMany(group => group.Select(plan => (plan.Area.Id, Label:
-                group.Count() == 1 && plan.Area.Id.StartsWith("overture:", StringComparison.Ordinal)
-                    ? plan.Area.Name : $"{plan.Area.Name} [{plan.Area.Id}]")))
+                !plan.Area.Id.StartsWith("overture:", StringComparison.Ordinal) ? $"{plan.Area.Name} [{plan.Area.Id}]" :
+                    group.Count() == 1 ? plan.Area.Name : $"{plan.Area.Name}, {plan.Area.City} {plan.Area.Region}")))
             .ToDictionary(p => p.Id, p => p.Label);
         var queryPages = new QuerySection(package, limit, city: false);
         var summaries = new Section(limit, index => Start(package, Part(Areas, index),
             plans.Count == 0 ? "No matching areas. Check the discovery notes in Crawl Summary and verify location coordinates."
                 : "Distances are straight-line miles. Verify access and hours. Suggested keywords are ideas. Keep GSC property and page counts separate.",
             ("Neighborhood", 23), ("Decision", 17), ("Evidence", 17), ("Opportunity", 18),
-            ("Target keywords", 31), ("Suggested keywords", 36), ("Market", 25), ("Candidates", 15),
+            ("Target keywords", 31), ("Suggested keywords", 53), ("Market", 25), ("Candidates", 15),
             ("Nearest location", 45), ("Miles", 13), ("Suggested URL", 46), ("Search demand", 52),
             ("Property queries", 19), ("Page queries", 19), ("Current coverage", 50),
-            ("Competing neighborhoods", 50), ("Discovery source", 49), ("Why", 45), ("Parent URL", 46), ("Area ID", 29),
+            ("Competing neighborhoods", 56), ("Discovery source", 65), ("Why", 45), ("Parent URL", 46), ("Area ID", 29),
             ("Within 2 mi", 14), ("Radius (mi)", 14), ("Shortfall", 13), ("Held pages", 14),
             ("Verified difference and source", 44), ("Automatic", 14), ("Manual", 12),
             ("Latitude", 16), ("Longitude", 16), ("As of", 16), ("Point conflict", 14)));
@@ -49,13 +49,19 @@ internal static class NeighborhoodSheets
             var local = plan.Local;
             var intent = plan.Intent;
             var (nearest, nearestMiles) = s.Candidates.FirstOrDefault();
-            var shared = plan.Overlap.OrderByDescending(o => o.Value).Select(o => $"{names[o.Key]} ({o.Value})");
+            // Large markets can have hundreds of overlapping areas. Keep the strongest
+            // matches visible and leave the full store-to-area mapping in Nearby Stores.
+            var shared = plan.Overlap.OrderByDescending(o => o.Value).Take(5)
+                .Select(o => $"{names[o.Key]} ({o.Value})");
+            var competition = plan.Overlap.Count == 0 ? "None" : string.Join(", ", shared);
+            if (plan.Overlap.Count > 5)
+                competition += $"\n+{plan.Overlap.Count - 5} more. Filter Nearby Stores by Store ID.";
             Values(summary, row, 140, a.Name, plan.Decision, null, intent.Opportunity, Terms(intent.Targets),
                 Suggestions(intent.Suggestions), $"{a.City}, {a.Region}, {a.Country}", s.Candidates.Count,
                 nearest == null ? null : $"{nearest.Brand} {nearest.Address}\n{nearest.Url}".Trim(),
                 nearest == null ? null : nearestMiles, intent.SuggestedUrl, plan.Demand, null, null,
                 plan.Coverage.Length > 0 ? plan.Coverage : "No confirmed match",
-                plan.Overlap.Count > 0 ? string.Join(", ", shared) : "None", a.Source, plan.Rationale, plan.ParentUrl, a.Id,
+                competition, a.Source, plan.Rationale, plan.ParentUrl, a.Id,
                 s.WithinTwo, s.RadiusMiles, s.LocationCount - s.Candidates.Count, s.Held.Count,
                 local == null ? "None supplied" : $"{local.Difference}\n{local.Source} ({local.AsOf:yyyy-MM-dd})\nProposed parent {local.ParentUrl}",
                 plan.Automatic, plan.Manual, a.Latitude, a.Longitude, a.AsOf.ToString("yyyy-MM-dd"), a.CoordinateConflict);
@@ -95,9 +101,18 @@ internal static class NeighborhoodSheets
         "High" => 0, "Medium" => 1, _ => 2
     };
 
-    internal static string Suggestions(string[]? terms) => terms is { Length: > 5 }
-        ? $"{Terms(terms[..5])}\n+{terms.Length - 5} more"
-        : Terms(terms);
+    internal static string Suggestions(string[]? terms)
+    {
+        if (terms == null) return "";
+        int shown = 0, lines = 0;
+        while (shown < Math.Min(5, terms.Length))
+        {
+            lines += 1 + terms[shown].Length / 41;
+            if (shown > 0 && lines > 9) break;
+            shown++;
+        }
+        return shown < terms.Length ? $"{Terms(terms[..shown])}\n+{terms.Length - shown} more" : Terms(terms);
+    }
 
     internal static string Terms(string[]? terms) => string.Join("\n", terms ?? []);
 

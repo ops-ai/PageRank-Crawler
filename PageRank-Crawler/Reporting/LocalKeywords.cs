@@ -247,6 +247,16 @@ internal sealed class LocalKeywords
         return Get(new(market, "")).Subjects.InHeading(words) ||
             names.Any(area => Get(new(market, area)).Subjects.InHeading(words));
     }
+    // Without a link to a local destination, require the entire topic in at
+    // least one heading. A partial match can describe an unrelated service.
+    public bool MatchesGuide(SnapshotPage page, CityMarket market, string area) =>
+        new[] { page.Title, page.H1 }.Any(heading =>
+        {
+            var (place, subject) = Parse(Words(heading));
+            return place != null && place.Market == market && place.Area == area &&
+                subject.Length > 0 && Relevant(place, subject);
+        });
+
     public bool UniqueArea(string name) => areaMarkets[name].Count() == 1;
 
     // Publisher names often append the branch or the business category. Use the

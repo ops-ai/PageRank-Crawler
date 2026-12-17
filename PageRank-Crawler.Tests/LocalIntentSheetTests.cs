@@ -77,6 +77,19 @@ public sealed class LocalIntentSheetTests
     }
 
     [Fact]
+    public void Many_overlapping_neighborhoods_keep_a_readable_decision_row()
+    {
+        var inputs = new NeighborhoodInputs
+        {
+            Areas = Enumerable.Range(0, 32).Select(i => North with { Id = $"n{i}", Name = $"Local district {i}" }).ToArray()
+        };
+        using var book = Export(Library(), inputs);
+        var sheet = book.Workbook.Worksheets["Neighborhoods"];
+        Assert.Contains("+26 more", Field(sheet, "Competing neighborhoods").Text);
+        Assert.True(sheet.Row(5).Height < 220);
+    }
+
+    [Fact]
     public void Unmeasured_targets_retain_discovery_evidence_and_real_distance()
     {
         var run = Library();

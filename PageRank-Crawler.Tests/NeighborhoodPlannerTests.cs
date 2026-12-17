@@ -222,6 +222,16 @@ public sealed class NeighborhoodPlannerTests
     }
 
     [Fact]
+    public void Unlinked_partial_topic_is_insufficient_to_recommend_improving_a_guide()
+    {
+        var run = Crawl();
+        run.Pages.Add(Page(Root + "jobs", "Car wash jobs in Short North Columbus"));
+        var plan = Plan(run, Local);
+        Assert.Empty(plan.CoverageUrl);
+        Assert.Equal("Defer", plan.Decision);
+    }
+
+    [Fact]
     public void Only_saved_near_duplicates_of_two_area_guides_prompt_consolidation()
     {
         var run = Crawl();

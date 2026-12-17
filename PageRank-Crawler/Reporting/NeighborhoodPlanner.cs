@@ -162,8 +162,10 @@ internal static class NeighborhoodPlanner
             // An area-only guide can still serve this market when its links confirm the nearby stores.
             // If the market cannot be resolved, don't recommend creating a potentially duplicate page.
             var possible = relevant.Where(d => d.Names.Contains(name) && (d.Relevant || d.Count > 0)).ToArray();
-            var guides = possible.Where(d => d.Names.Length == 1 && (d.Market == key
-                    || (d.Count > 0 && keywords.UniqueArea(name)))).Select(d => d.Page).ToArray();
+            var guides = possible.Where(d => d.Names.Length == 1 && (d.Count > 0
+                    ? d.Market == key || keywords.UniqueArea(name)
+                    : d.Market == key && keywords.MatchesGuide(d.Page, key, name)))
+                .Select(d => d.Page).ToArray();
             var titles = nearby.Where(s => pages.TryGetValue(s.Url, out var page)
                     && Contains(Words(page.Title), name)
                     && keywords.HeadingMarket(Words($"{page.Title} {s.Address}")) == key)

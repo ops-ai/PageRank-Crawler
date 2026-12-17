@@ -323,7 +323,7 @@ public static class ExcelReport
         if (inputs.Mode != LocationMode.Off)
         {
             Note("Opportunity requires an eligible location and no conflicting reference points for High or Medium. High indicates observed local demand. Medium indicates a local target without confirmed demand. Other areas rank Low.");
-            Note("Suggested keywords and URLs are proposals. The first five suggestions are shown. GSC metrics cover matching saved queries only. Never add property and page counts or sum overlapping markets.");
+            Note("Suggested keywords and URLs are proposals. Up to five suggestions are shown. GSC metrics cover matching saved queries only. Never add property and page counts or sum overlapping markets.");
             Note("Average position is weighted by impressions within each scope. Blank cells indicate unavailable data, including incomplete position evidence.");
         }
         if (inputs.Mode == LocationMode.Cities)
