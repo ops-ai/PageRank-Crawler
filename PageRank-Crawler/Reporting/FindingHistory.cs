@@ -67,11 +67,7 @@ public static class FindingHistory
             try
             {
                 var run = RunSnapshotStore.Load(path);
-                if (run.CrawledAt == default || run.Host == null || run.StartUrl == null ||
-                    run.Pages == null || run.Issues == null || run.Links == null || run.Queries == null ||
-                    run.KeywordHits == null || run.Duplicates == null || run.Pages.Any(p => p?.Url == null) ||
-                    run.Pages.DistinctBy(p => p.Url).Count() != run.Pages.Count)
-                    throw new InvalidDataException();
+                if (!Readable(run)) throw new InvalidDataException();
                 return run;
             }
             catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException
@@ -89,6 +85,29 @@ public static class FindingHistory
             gap.Put("reason", reason);
             current.Study.Add(gap);
         }
+    }
+
+    // JSON may explicitly null non-nullable fields. Reject malformed records before
+    // constructing lookups or applying any observations to the running history.
+    private static bool Readable(RunSnapshot run)
+    {
+        static bool ValidDocument(DocumentEvidence? doc) =>
+            doc == null || doc.Anchors?.All(a => a?.Href != null) == true;
+
+        return run.CrawledAt != default && run.Host != null && run.StartUrl != null &&
+            run.Pages?.All(p => p is { Url: not null, Title: not null, H1: not null, Canonical: not null,
+                IndexableReason: not null, CoverageState: not null, JsonLdTypes: not null,
+                MetaRobots: not null, XRobotsTag: not null } &&
+                p.Redirects?.All(h => h?.From != null && h.To != null) == true &&
+                ValidDocument(p.Document?.Raw) && ValidDocument(p.Document?.Rendered)) == true &&
+            run.Pages.DistinctBy(p => p.Url).Count() == run.Pages.Count &&
+            run.Issues?.All(i => i?.Code != null && i.Url != null && i.Detail != null) == true &&
+            run.Links?.All(l => l?.From != null && l.To != null) == true &&
+            run.Queries?.All(q => q?.Query != null && q.Page != null) == true &&
+            run.KeywordHits?.All(h => h?.Keyword != null && h.Url != null) == true &&
+            run.Duplicates?.All(d => d?.Url != null && d.OtherUrl != null) == true &&
+            (run.Visibility == null || run.Visibility.Findings?.All(v => v?.Subject != null &&
+                v.Surface != null && v.Evidence != null && v.Outcome != null) == true);
     }
 
     private sealed record Key(string Check, string Subject, string? Page = null);
@@ -119,8 +138,7 @@ public static class FindingHistory
         var result = new Dictionary<Key, Observation>();
         foreach (var finding in FindingBuilder.Build(run))
         {
-            var members = finding.Family == "high-pagerank-low-impressions"
-                ? coverage.Indexable : finding.PageUrls.ToArray();
+            var members = finding.PageUrls.ToArray();
             foreach (var group in finding.Evidence.GroupBy(e => Identity(finding, e)))
             {
                 var key = group.Key;
@@ -214,8 +232,6 @@ public static class FindingHistory
     private sealed class Coverage(RunSnapshot run)
     {
         public string StartUrl { get; } = Start(run);
-        public string[] Indexable { get; } = run.Pages.Where(p => p.Indexable).Select(p => p.Url)
-            .Order(StringComparer.Ordinal).ToArray();
         private readonly Dictionary<string, SnapshotPage> pages = run.Pages.ToDictionary(p => p.Url);
         private readonly ILookup<string, SnapshotLink> outgoing = run.Links.ToLookup(l => l.From);
         private readonly ILookup<string, KeywordHit> keywords = run.KeywordHits.ToLookup(h => h.Keyword,
@@ -270,10 +286,10 @@ public static class FindingHistory
 
             if (!Fetched(subject, out var page)) return false;
             bool indexed = page.Indexable;
-            bool inspection = run.GscImported && page.InspectedAt != null &&
+            var boundary = evidence.ObservedAt is { } observed && observed != default ? observed : observation.At;
+            bool inspection = run.GscImported && page.InspectedAt is { } inspected && inspected != default &&
                 page.GooglePageFetchState is null or "SUCCESSFUL" &&
-                (evidence.ObservedAt == null || (run.CrawledAt > observation.At
-                    ? page.InspectedAt > evidence.ObservedAt : page.InspectedAt < evidence.ObservedAt));
+                (run.CrawledAt > observation.At ? inspected > boundary : inspected < boundary);
             if (observation.Representation != null && observation.Representation != Representation(subject))
                 return false;
             return check switch
@@ -297,7 +313,7 @@ public static class FindingHistory
                     page.Document is { Raw.SampleLimitReached: false, Rendered.SampleLimitReached: false,
                         TokenComparisonPartial: not true } && (check == "rendered-only-links"
                         ? page.RenderedOnlyLinks == 0 : page.RawWordCount > 0 && page.WordCount > 0 &&
-                            page.WordCount <= page.RawWordCount + 50 && page.WordCount <= page.RawWordCount * 1.5),
+                            !Analysis.IssueDetector.RenderedOnlyContent(page)),
                 "duplicate-h1" or "duplicate-title" => comparable && indexed && observation.Members.Length >= 2 &&
                     observation.Members.All(url => Fetched(url, out var peer) && peer.Indexable && Field(peer).Length > 0)
                     && pages.Values.Count(p => p.Indexable && Field(p).Equals(Field(page), StringComparison.OrdinalIgnoreCase)) == 1,
@@ -309,9 +325,9 @@ public static class FindingHistory
                     !page.CoverageState.Contains("excluded", StringComparison.OrdinalIgnoreCase),
                 "google-canonical-mismatch" => inspection && page.GoogleCanonical ==
                     (page.Canonical.Length == 0 ? page.Url : page.Canonical),
-                "high-pagerank-low-impressions" => comparable && run.Limits != null && run.GscImported && indexed &&
-                    page.HasSearchPerformanceRow == true && page.Impressions > 0 &&
-                    Indexable.SequenceEqual(observation.Members) && Indexable.All(url => Fetched(url, out _)),
+                // The configured low-impression threshold is absent from saved snapshots.
+                // A changed rule can hide the same observations on an unchanged page.
+                "high-pagerank-low-impressions" => false,
                 _ => false
             };
 

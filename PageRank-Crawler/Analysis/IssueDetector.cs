@@ -40,8 +40,7 @@ public static class IssueDetector
             if (linksIn > 0 && (PageExtractor.HasDirective(page.MetaRobots, "noindex") || PageExtractor.HasDirective(page.XRobotsTag, "noindex")))
                 issues.Add(New("noindex-with-inbound-links", page.Url, $"{linksIn} internal links point at a noindex URL"));
 
-            var growth = page.WordCount - page.RawWordCount;
-            if (page.StatusCode == 200 && (growth > 50 && page.WordCount > page.RawWordCount * 1.5 || page.RawWordCount < 20 && page.WordCount > 80))
+            if (RenderedOnlyContent(page))
                 issues.Add(New("rendered-only-content", page.Url, $"Raw words {page.RawWordCount}, rendered words {page.WordCount}"));
 
             if (page.RenderedOnlyLinks > 0)
@@ -73,6 +72,10 @@ public static class IssueDetector
         issues.AddRange(StructuredDataIssues(snapshot, config));
         return issues;
     }
+
+    internal static bool RenderedOnlyContent(SnapshotPage page) =>
+        page.StatusCode == 200 && (page.WordCount - page.RawWordCount > 50 && page.WordCount > page.RawWordCount * 1.5
+            || page.RawWordCount < 20 && page.WordCount > 80);
 
     public static void RefreshRankIssues(RunSnapshot snapshot, IReadOnlyCollection<string> keywords)
     {

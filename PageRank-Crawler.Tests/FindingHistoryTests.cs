@@ -240,6 +240,64 @@ public class FindingHistoryTests
     }
 
     [Fact]
+    public void Lowering_the_impression_threshold_is_not_a_repair()
+    {
+        static RunSnapshot Import(int day, int threshold)
+        {
+            var run = Run(day);
+            run.Pages[0].IndexablePageRank = 1;
+            Gsc.GscInsights.Apply(run, new() { Pages = [new() { Url = A, Impressions = 5 }] },
+                new() { LowImpressionThreshold = threshold }, new(new Uri(run.StartUrl)), []);
+            return run;
+        }
+        var old = Import(1, 10);
+        var next = Import(2, 1);
+        Assert.Single(old.Issues);
+        Assert.Empty(next.Issues);
+        Assert.Equal("Unverified", One(next, old).Status);
+    }
+
+    [Theory]
+    [InlineData("indexable-not-indexed")]
+    [InlineData("google-canonical-mismatch")]
+    public void A_cached_inspection_cannot_clear_an_undated_observation(string code)
+    {
+        var old = Run(1);
+        old.GscImported = true;
+        old.Issues.Add(new() { Code = code, Url = A });
+        var next = Run(2);
+        next.GscImported = true;
+        next.Pages[0].IndexVerdict = "PASS";
+        next.Pages[0].GooglePageFetchState = "SUCCESSFUL";
+        next.Pages[0].GoogleCanonical = A;
+        next.Pages[0].InspectedAt = old.CrawledAt.AddHours(-1);
+        Assert.Equal("Unverified", One(next, old).Status);
+        next.Pages[0].InspectedAt = next.CrawledAt;
+        Assert.Equal("Resolved", One(next, old).Status);
+    }
+
+    [Theory]
+    [InlineData(200, 260, false)]
+    [InlineData(50, 95, false)]
+    [InlineData(100, 151, true)]
+    [InlineData(5, 90, true)]
+    public void Rendered_content_recheck_uses_the_detector_rule(int raw, int rendered, bool positive)
+    {
+        var old = Run(1);
+        old.Issues.Add(new() { Code = "rendered-only-content", Url = A });
+        var next = Run(2);
+        var page = next.Pages[0];
+        page.RawWordCount = raw;
+        page.WordCount = rendered;
+        page.Document!.Raw = new();
+        var detected = Analysis.IssueDetector.Detect(next, [], new()).Any(i => i.Code == "rendered-only-content");
+        Assert.Equal(positive, detected);
+        Assert.Equal(positive ? "Unverified" : "Resolved", One(next, old).Status);
+        page.Document.TokenComparisonPartial = true;
+        Assert.Equal("Unverified", One(next, old).Status);
+    }
+
+    [Fact]
     public void An_incomplete_rank_graph_cannot_clear_low_impressions()
     {
         var old = Run(1);
@@ -253,7 +311,7 @@ public class FindingHistoryTests
         next.Pages[0].Impressions = 50;
         Assert.Equal("Unverified", One(next, old).Status);
         next.Pages.Add(Page(B));
-        Assert.Equal("Resolved", One(next, old).Status);
+        Assert.Equal("Unverified", One(next, old).Status);
         next.Limits = next.Limits! with { MaxDepth = 1 };
         Assert.Equal("Unverified", One(next, old).Status);
     }
@@ -285,6 +343,10 @@ public class FindingHistoryTests
             await RunSnapshotStore.SaveAsync(Run(2), Path.Combine(host, "a"), default);
             await RunSnapshotStore.SaveAsync(Run(1, true), Path.Combine(host, "z"), default);
             await RunSnapshotStore.SaveAsync(Run(3, true), Path.Combine(host, "current"), default);
+            var malformed = Run(1);
+            malformed.CrawledAt = malformed.CrawledAt.AddHours(3);
+            malformed.Links.Add(null!);
+            await RunSnapshotStore.SaveAsync(malformed, Path.Combine(host, "null-link"), default);
             Directory.CreateDirectory(Path.Combine(host, "bad"));
             File.WriteAllText(Path.Combine(host, "bad", "snapshot.json"), "{");
             Directory.CreateDirectory(Path.Combine(host, "20261201-120000"));
@@ -292,7 +354,7 @@ public class FindingHistoryTests
             var row = Assert.Single(FindingHistory.CompareSaved(current, folder.FullName));
             Assert.Equal("Regression", row.Status);
             Assert.Contains("gap", row.ScopeNote);
-            Assert.Equal(2, current.Study.Count(r => r.Kind == "historyGap"));
+            Assert.Equal(3, current.Study.Count(r => r.Kind == "historyGap"));
         }
         finally { folder.Delete(true); }
     }
