@@ -86,8 +86,6 @@ internal static class StoreCoverage
             if (group.Any(r => r.Ids.Count > 1)) Hold(group, "Ambiguous store identity");
             if (group.Where(r => r.Point != null).Select(r => r.Point).Distinct().Count() > 1)
                 Hold(group, "Conflicting coordinates");
-            if (ConflictingBrands(group)) Hold(group, "Conflicting brands");
-            if (ConflictingAddresses(group)) Hold(group, "Conflicting addresses");
         }
 
         // Never join a roster by proximity. Exact duplicate points or addresses need one identity.
@@ -101,6 +99,9 @@ internal static class StoreCoverage
         var sites = new List<StoreSite>();
         foreach (var group in rows.Values.GroupBy(r => r.Id).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
+            // Point matches can bring in evidence absent from the canonical page.
+            if (ConflictingBrands(group)) Hold(group, "Conflicting brands");
+            if (ConflictingAddresses(group)) Hold(group, "Conflicting addresses");
             var brands = group.Select(r => r.BrandId).Where(b => b != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var holds = group.SelectMany(r => r.Holds).Distinct().ToArray();
             var sources = string.Join(" | ", group.SelectMany(r => r.Sources).Distinct());

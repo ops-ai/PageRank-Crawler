@@ -141,6 +141,27 @@ public sealed class StoreCoverageTests : IDisposable
         Assert.All(conflict, s => Assert.Contains("Conflicting brands", s.Reason));
     }
 
+    [Theory]
+    [InlineData("red-02", "1 West", "Conflicting brands")]
+    [InlineData("blue-01", "2 East", "Conflicting addresses")]
+    public void Point_join_rechecks_evidence_from_a_non_geocoded_alias(string brand, string address, string hold)
+    {
+        var alias = Page("alias", "A", brand: "blue-01");
+        alias.Study.RemoveAll(r => r.Kind == "locationGeo");
+        alias.Study.Add(Address("1 West"));
+        var canonical = Page("canonical", brand: "Blue Wash");
+        alias.Canonical = canonical.Url;
+        var third = Page("third");
+        third.Study.Add(new() { Kind = "owner", Values = new() { ["brandId"] = brand } });
+        third.Study.Add(Address(address));
+
+        var sites = StoreCoverage.Build(Snapshot(alias, canonical, third), new());
+
+        Assert.Equal(3, sites.Count);
+        Assert.DoesNotContain(sites, s => s.Eligible);
+        Assert.All(sites, s => Assert.Contains(hold, s.Reason));
+    }
+
     [Fact]
     public void Requires_internal_indexable_self_canonical_success()
     {
