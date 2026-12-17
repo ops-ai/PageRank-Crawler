@@ -73,9 +73,12 @@ The default user agent is Googlebot Smartphone. A CDN that checks Googlebot's IP
 
 ```bash
 dotnet run --project PageRank-Crawler -- gsc
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json replay.xlsx
 dotnet run --project PageRank-Crawler -- diff
 dotnet run --project PageRank-Crawler -- whatif edits.csv
 ```
+
+Use `report <snapshot.json> <output.xlsx>` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and uses only the data already captured without fetching new imports.
 
 `diff` compares the two newest snapshots for a host (`diff example.com`) or two `snapshot.json` paths. `whatif` reads a CSV and recomputes indexable PageRank without crawling again:
 

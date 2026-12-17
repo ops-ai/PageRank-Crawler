@@ -36,6 +36,9 @@ public static class Program
                 case "gsc":
                     await GscCommand.RunAsync(config, logger, args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false);
                     return 0;
+                case "report":
+                    ReportCommand.Run(config, args[1..]);
+                    return 0;
                 case "diff":
                     DiffCommand.Run(config, logger, args.Skip(1).ToArray());
                     return 0;
@@ -65,6 +68,7 @@ public static class Program
               <url>           Same as crawl
               gsc             Import Search Console and join it to the latest crawl
               gsc --csv <dir> Same, from the CSV files of a Search Console export
+              report <snapshot.json> <output.xlsx>  Rebuild a workbook offline from a saved crawl
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
               whatif <file>   Recompute indexable PageRank after link edits in a CSV
 

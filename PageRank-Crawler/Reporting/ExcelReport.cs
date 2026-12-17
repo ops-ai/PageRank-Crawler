@@ -9,10 +9,66 @@ public static class ExcelReport
 {
     private static int _licenseSet;
 
-    public static void Write(RunSnapshot snapshot, string path)
+    public static void Write(RunSnapshot snapshot, string path) => WriteCopies(snapshot, [path]);
+
+    internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths)
+    {
+        if (paths.Count is < 1 or > 2)
+            throw new ArgumentException("Specify one or two report paths.", nameof(paths));
+
+        var destinations = paths.Select(Path.GetFullPath).ToArray();
+        var staged = destinations.Select(path =>
+            Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.xlsx")).ToArray();
+        try
+        {
+            Render(snapshot, staged[0]);
+            using (var check = new ExcelPackage(new FileInfo(staged[0])))
+            {
+                if (check.Workbook.Worksheets.Count == 0)
+                    throw new InvalidDataException("Rendered workbook has no worksheets.");
+            }
+
+            if (paths.Count == 1)
+            {
+                File.Move(staged[0], destinations[0], overwrite: true);
+                return;
+            }
+
+            File.Copy(staged[0], staged[1]);
+            PublishPair(staged, destinations);
+        }
+        finally
+        {
+            foreach (var path in staged) File.Delete(path);
+        }
+    }
+
+    private static void PublishPair(string[] staged, string[] destinations)
+    {
+        // Keep the old first report until both sibling renames succeed.
+        var backup = staged[0] + ".bak";
+        var existing = File.Exists(destinations[0]);
+        if (existing) File.Replace(staged[0], destinations[0], backup);
+        else File.Move(staged[0], destinations[0]);
+
+        try
+        {
+            File.Move(staged[1], destinations[1], overwrite: true);
+        }
+        catch
+        {
+            if (existing) File.Move(backup, destinations[0], overwrite: true);
+            else File.Delete(destinations[0]);
+            throw;
+        }
+
+        if (existing) File.Delete(backup);
+    }
+
+    private static void Render(RunSnapshot snapshot, string path)
     {
         EnsureLicense();
-        using var stream = new FileStream(path, FileMode.Create);
+        using var stream = new FileStream(path, FileMode.CreateNew);
         using var package = new ExcelPackage(stream);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
