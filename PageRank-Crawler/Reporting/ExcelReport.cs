@@ -278,7 +278,7 @@ public static class ExcelReport
             sheet.Cells[row, 1, row, 4].Merge = true;
             sheet.Cells[row, 1].Value = text;
             sheet.Cells[row, 1].Style.WrapText = true;
-            sheet.Row(row).Height = 32;
+            sheet.Row(row).Height = Math.Clamp(16 * text.Split('\n').Sum(line => 1 + line.Length / 120), 32, 408);
             row++;
         }
 
@@ -305,8 +305,27 @@ public static class ExcelReport
             Line("Visibility observations", snapshot.Visibility.Findings.Count);
         else Note("Visibility check coverage is unavailable for this snapshot.");
         Line("Location planning", inputs.Mode.ToString());
-        if (inputs.Mode == LocationMode.Neighborhoods && inputs.Areas.Count == 0)
-            Note("No neighborhood inventory supplied. Geographic discovery is unavailable.");
+        Line("Input keywords", snapshot.Keywords.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Line("Keywords with saved crawl matches", snapshot.KeywordHits.Select(h => h.Keyword).Distinct(StringComparer.Ordinal).Count());
+        if (snapshot.Keywords.Count > 0)
+            Note("Keyword Targeting includes the current keyword list and saved crawl evidence. Changing the list for a report does not rescan pages.");
+        else if (inputs.Mode != LocationMode.Off)
+            Note("No input keywords available for local analysis. Supply a keyword list with --keywords to evaluate targets and matching queries.");
+        if (inputs.Mode == LocationMode.Neighborhoods)
+        {
+            Line("Maximum radius (mi)", inputs.RadiusMiles);
+            Line("Locations requested per area", inputs.LocationCount);
+            Line("Neighborhoods in inventory", inputs.Areas.Count);
+            Note("Competing neighborhoods share one or more selected locations. The number in parentheses counts shared locations.");
+            if (inputs.DiscoveryNote.Length > 0) Note(inputs.DiscoveryNote);
+            else if (inputs.Areas.Count == 0) Note("No neighborhood reference points available.");
+        }
+        if (inputs.Mode != LocationMode.Off)
+        {
+            Note("Opportunity requires an eligible location and no conflicting reference points for High or Medium. High indicates observed local demand. Medium indicates a local target without confirmed demand. Other areas rank Low.");
+            Note("Suggested keywords and URLs are proposals. The first five suggestions are shown. GSC metrics cover matching saved queries only. Never add property and page counts or sum overlapping markets.");
+            Note("Average position is weighted by impressions within each scope. Blank cells indicate unavailable data, including incomplete position evidence.");
+        }
         if (inputs.Mode == LocationMode.Cities)
             Note("Cities use structured address locality, region and country. Distances and municipal boundaries are not inferred.");
         if (inputs.Mode != LocationMode.Off && inputs.Stores.Count == 0 && !snapshot.Pages.Any(p => p.Study.Any(r => r.Kind == "owner")))
@@ -595,13 +614,14 @@ public static class ExcelReport
     private static IEnumerable<KeywordTargetRow> Targeting(RunSnapshot snapshot, Dictionary<string, SnapshotPage> pages)
     {
         var hits = snapshot.KeywordHits.ToLookup(hit => hit.Keyword, StringComparer.Ordinal);
-        // Saved runs omit the input file. Unmatched terms survive only in these detector messages.
+        // Older runs omit the input list. Recover unmatched terms from detector messages.
         var missing = snapshot.Issues.Where(issue => issue.Code == "keyword-without-page")
             .Select(issue => issue.Detail.Split('"'))
             .Where(parts => parts.Length >= 3)
             .Select(parts => string.Join('"', parts[1..^1]).Trim().ToLowerInvariant())
             .Where(term => term.Length > 0);
-        return hits.Select(group => group.Key).Union(missing, StringComparer.Ordinal)
+        var supplied = snapshot.Keywords.Select(k => k.Trim().ToLowerInvariant()).Where(k => k.Length > 0);
+        return hits.Select(group => group.Key).Union(missing, StringComparer.Ordinal).Union(supplied, StringComparer.Ordinal)
             .Select(keyword =>
             {
                 var group = hits[keyword];

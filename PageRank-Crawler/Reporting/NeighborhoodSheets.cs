@@ -1,74 +1,70 @@
 using OfficeOpenXml;
+using PageRank_Crawler.Models;
 using static PageRank_Crawler.Reporting.WorkbookNavigation;
 
 namespace PageRank_Crawler.Reporting;
 
 internal static class NeighborhoodSheets
 {
-    private const string Areas = "Neighborhoods", Detail = "Nearby Stores", Queries = "Neighborhood Queries";
+    private const string Areas = "Neighborhoods", Detail = "Nearby Stores";
     private const int Header = 4;
 
     internal static void Write(ExcelPackage package, IReadOnlyList<NeighborhoodPlan> plans, int limit = MaxDataRows)
     {
-        if (plans.Count == 0) return;
-        var hasQueries = plans.Any(p => p.Queries.Count > 0);
+        var names = plans.GroupBy(p => p.Area.Name, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(group => group.Select(plan => (plan.Area.Id, Label:
+                group.Count() == 1 && plan.Area.Id.StartsWith("overture:", StringComparison.Ordinal)
+                    ? plan.Area.Name : $"{plan.Area.Name} [{plan.Area.Id}]")))
+            .ToDictionary(p => p.Id, p => p.Label);
+        var queryPages = new QuerySection(package, limit, city: false);
         var summaries = new Section(limit, index => Start(package, Part(Areas, index),
-            "Review each area before publishing. Check driving access and operating status. Distances are straight-line miles.",
-            ("Neighborhood", 23), ("Decision", 14), ("Evidence", 17), ("Why", 45), ("Market", 23),
-            ("Within 2 mi", 14), ("Radius (mi)", 14), ("Candidates", 14), ("Shortfall", 13), ("Held pages", 14),
-            ("Shared stores by area ID", 32), ("Search demand", 52),
-            ("Property queries", 18), ("Page queries", 18), ("Parent URL", 46),
-            ("Current coverage", 50), ("Verified difference and source", 44), ("Automatic", 14),
-            ("Manual", 12), ("Area ID", 29), ("Latitude", 16), ("Longitude", 16), ("Point source", 49),
-            ("As of", 16), ("Point conflict", 14)));
+            plans.Count == 0 ? "No matching areas. Check the discovery notes in Crawl Summary and verify location coordinates."
+                : "Distances are straight-line miles. Verify access and hours. Suggested keywords are ideas. Keep GSC property and page counts separate.",
+            ("Neighborhood", 23), ("Decision", 17), ("Evidence", 17), ("Opportunity", 18),
+            ("Target keywords", 31), ("Suggested keywords", 36), ("Market", 25), ("Candidates", 15),
+            ("Nearest location", 45), ("Miles", 13), ("Suggested URL", 46), ("Search demand", 52),
+            ("Property queries", 19), ("Page queries", 19), ("Current coverage", 50),
+            ("Competing neighborhoods", 50), ("Discovery source", 49), ("Why", 45), ("Parent URL", 46), ("Area ID", 29),
+            ("Within 2 mi", 14), ("Radius (mi)", 14), ("Shortfall", 13), ("Held pages", 14),
+            ("Verified difference and source", 44), ("Automatic", 14), ("Manual", 12),
+            ("Latitude", 16), ("Longitude", 16), ("As of", 16), ("Point conflict", 14)));
+        if (plans.Count == 0)
+        {
+            summaries.Finish();
+            return;
+        }
         var details = new Section(limit, index => Start(package, Part(Detail, index),
-            "Filter by area ID. Each source and destination pair has one row. Review holds separately within five miles.",
+            "Filter by area ID. Each source and destination pair has one row. Check held pages separately.",
             ("Neighborhood", 23), ("Return", 17), ("Selection", 19), ("Miles", 13), ("Brand", 27),
             ("Address", 33), ("Suggested anchor", 40), ("Link", 16), ("Source URL", 49),
             ("Destination URL", 49), ("Link evidence or hold", 48), ("Store ID", 40), ("Area ID", 29),
             ("Store source", 85), ("Observed at", 32)));
-        var queryPages = hasQueries ? new Section(limit, index => Start(package, Part(Queries, index),
-            "Filter by area ID and scope. Property queries have no attributed page. Saved rows may omit demand.",
-            ("Neighborhood", 23), ("Return", 17), ("Scope", 21), ("Query", 42), ("Page URL", 48),
-            ("Impressions", 16), ("Clicks", 13), ("CTR", 14), ("Average position", 16), ("Area ID", 29),
-            ("Source and window", 49))) : null;
         int areaKey = 0;
-        foreach (var plan in plans)
+        foreach (var plan in plans.OrderBy(p => Priority(p.Intent)))
         {
             areaKey++;
             var (summary, row) = summaries.Next();
-            if (!hasQueries && row == Header + 1) summary.Column(13).Hidden = summary.Column(14).Hidden = true;
             var a = plan.Area;
             var s = plan.Selection;
             var local = plan.Local;
-            var shared = plan.Overlap.Select(o => $"{o.Key} ({o.Value})");
-            Values(summary, row, 140, a.Name, plan.Decision, null, plan.Rationale, $"{a.City}, {a.Region}, {a.Country}",
-                s.WithinTwo, s.RadiusMiles, s.Candidates.Count, 3 - s.Candidates.Count, s.Held.Count,
-                plan.Overlap.Count > 0 ? string.Join("\n", shared) : "None", plan.Demand, null, null, plan.ParentUrl,
+            var intent = plan.Intent;
+            var (nearest, nearestMiles) = s.Candidates.FirstOrDefault();
+            var shared = plan.Overlap.OrderByDescending(o => o.Value).Select(o => $"{names[o.Key]} ({o.Value})");
+            Values(summary, row, 140, a.Name, plan.Decision, null, intent.Opportunity, Terms(intent.Targets),
+                Suggestions(intent.Suggestions), $"{a.City}, {a.Region}, {a.Country}", s.Candidates.Count,
+                nearest == null ? null : $"{nearest.Brand} {nearest.Address}\n{nearest.Url}".Trim(),
+                nearest == null ? null : nearestMiles, intent.SuggestedUrl, plan.Demand, null, null,
                 plan.Coverage.Length > 0 ? plan.Coverage : "No confirmed match",
+                plan.Overlap.Count > 0 ? string.Join(", ", shared) : "None", a.Source, plan.Rationale, plan.ParentUrl, a.Id,
+                s.WithinTwo, s.RadiusMiles, s.LocationCount - s.Candidates.Count, s.Held.Count,
                 local == null ? "None supplied" : $"{local.Difference}\n{local.Source} ({local.AsOf:yyyy-MM-dd})\nProposed parent {local.ParentUrl}",
-                plan.Automatic, plan.Manual, a.Id, a.Latitude, a.Longitude, a.Source, a.AsOf.ToString("yyyy-MM-dd"), a.CoordinateConflict);
-            summary.Cells[row, 7].Style.Numberformat.Format = "0.00";
+                plan.Automatic, plan.Manual, a.Latitude, a.Longitude, a.AsOf.ToString("yyyy-MM-dd"), a.CoordinateConflict);
+            summary.Cells[row, 10].Style.Numberformat.Format = "0.00";
+            summary.Cells[row, 22].Style.Numberformat.Format = "0.00";
             summary.Cells[row, 2].Style.Font.Bold = true;
-            summary.Cells[row, 2].Style.Font.Color.SetColor(plan.Decision == "Defer" ? Amber : Teal);
-
-            if (queryPages != null)
-            {
-                var firstByScope = new Dictionary<int, ExcelWorksheet>();
-                foreach (var query in plan.Queries)
-                {
-                    var property = query.Page.Length == 0;
-                    var scope = property ? 0 : 1;
-                    var (queries, queryRow) = queryPages.Next();
-                    firstByScope.TryAdd(scope, queries);
-                    Values(queries, queryRow, 76, a.Name, null, property ? "Property only" : "Page attributed",
-                        query.Query, query.Page, query.Impressions, query.Clicks, query.Ctr, query.Position, a.Id, plan.QuerySource);
-                    queries.Cells[queryRow, 8].Style.Numberformat.Format = "0.00%";
-                    Link(queries, queryRow, 2, summary, 2 * areaKey + scope, "See decision");
-                }
-                foreach (var scope in plan.Queries.GroupBy(q => q.Page.Length == 0 ? 0 : 1))
-                    Link(summary, row, 13 + scope.Key, firstByScope[scope.Key], areaKey, $"See rows ({scope.Count()})", scope.Key);
-            }
+            summary.Cells[row, 2].Style.Font.Color.SetColor(plan.Decision is "Defer" or "Consolidate" ? Amber : Teal);
+            summary.Cells[row, 4].Style.Font.Bold = true;
+            queryPages.Write(summary, row, areaKey, a.Name, a.Id, plan.Queries, plan.QuerySource);
 
             var firstStore = true;
             void Destination(string selection, StoreSite? site, double? miles, StoreLink? link)
@@ -77,7 +73,7 @@ internal static class NeighborhoodSheets
                 if (firstStore) Link(summary, row, 3, detail, areaKey, "See stores");
                 firstStore = false;
                 Values(detail, evidence, 90, a.Name, null, selection, miles, site?.Brand, site?.Address, link?.Anchor,
-                    link?.Status, link?.From, site?.Url, link?.Evidence ?? site?.Reason ?? "No stores within five miles.",
+                    link?.Status, link?.From, site?.Url, link?.Evidence ?? site?.Reason ?? $"No stores within {s.MaxRadiusMiles:g} miles.",
                     site?.Id, a.Id, site?.Source, site?.ObservedAt?.ToString("O"));
                 detail.Cells[evidence, 4].Style.Numberformat.Format = "0.00";
                 Link(detail, evidence, 2, summary, areaKey, "See decision");
@@ -91,7 +87,65 @@ internal static class NeighborhoodSheets
         }
         summaries.Finish();
         details.Finish();
-        queryPages?.Finish();
+        queryPages.Finish();
+    }
+
+    internal static int Priority(LocalIntentEvidence intent) => intent.Opportunity switch
+    {
+        "High" => 0, "Medium" => 1, _ => 2
+    };
+
+    internal static string Suggestions(string[]? terms) => terms is { Length: > 5 }
+        ? $"{Terms(terms[..5])}\n+{terms.Length - 5} more"
+        : Terms(terms);
+
+    internal static string Terms(string[]? terms) => string.Join("\n", terms ?? []);
+
+    // The two summaries share links in M:N and a trailing block of sortable GSC metrics.
+    internal sealed class QuerySection(ExcelPackage package, int limit, bool city)
+    {
+        private Section? pages;
+
+        internal void Write(ExcelWorksheet summary, int row, int key, string place, string id,
+            IReadOnlyList<GscQueryRow> rows, string source)
+        {
+            if (rows.Count == 0) return;
+            pages ??= new Section(limit, index => Start(package, Part(city ? "City Queries" : "Neighborhood Queries", index),
+                "Compare property and page rows separately. Property queries have no attributed page. Saved rows may omit demand.",
+                city ? "City" : "Area", false,
+                (city ? "City" : "Neighborhood", 23), ("Return", 17), ("Scope", 21), ("Query", 42), ("Page URL", 48),
+                ("Impressions", 16), ("Clicks", 13), ("CTR", 14), ("Average position", 20),
+                (city ? "Market" : "Area ID", 29), ("Source and window", 49)));
+            var firstByScope = new Dictionary<int, ExcelWorksheet>();
+            foreach (var query in rows)
+            {
+                var scope = query.Page.Length == 0 ? 0 : 1;
+                var (queries, detail) = pages.Next();
+                firstByScope.TryAdd(scope, queries);
+                Values(queries, detail, 76, place, null, scope == 0 ? "Property only" : "Page attributed",
+                    query.Query, query.Page, query.Impressions, query.Clicks, query.Ctr,
+                    query.Position > 0 ? query.Position : null, id, source);
+                queries.Cells[detail, 8].Style.Numberformat.Format = "0.00%";
+                queries.Cells[detail, 9].Style.Numberformat.Format = "0.00";
+                Link(queries, detail, 2, summary, 2 * key + scope, city ? "See city" : "See decision", queryReturn: true);
+            }
+            foreach (var scope in rows.GroupBy(q => q.Page.Length == 0 ? 0 : 1))
+            {
+                Link(summary, row, 13 + scope.Key, firstByScope[scope.Key], key, $"See rows ({scope.Count()})", scope.Key);
+                var column = summary.Dimension.End.Column - 6 + scope.Key * 3;
+                var impressions = scope.Sum(q => q.Impressions);
+                summary.Cells[row, column].Value = impressions;
+                summary.Cells[row, column + 1].Value = scope.Sum(q => q.Clicks);
+                // A missing rank in a contributing row makes the weighted average unknown.
+                if (impressions > 0 && scope.All(q => q.Impressions == 0 || q.Position > 0))
+                {
+                    summary.Cells[row, column + 2].Value = scope.Sum(q => q.Impressions * q.Position) / impressions;
+                    summary.Cells[row, column + 2].Style.Numberformat.Format = "0.00";
+                }
+            }
+        }
+
+        internal void Finish() => pages?.Finish();
     }
 
     internal sealed class Section(int limit, Func<int, ExcelWorksheet> create)
@@ -137,8 +191,11 @@ internal static class NeighborhoodSheets
             ? "Clear filters to follow links. Match the city, region and country across sheets."
             : "If a destination is hidden, clear filters and find the area ID.";
         sheet.Cells["A2:E3"].Style.WrapText = true;
-        sheet.Row(2).Height = 34;
-        sheet.Row(3).Height = 24;
+        sheet.Row(2).Height = 48;
+        sheet.Row(3).Height = 32;
+        if (summary)
+            columns = [.. columns, ("Property impressions", 22), ("Property clicks", 18), ("Property avg. position", 24),
+                ("Page impressions", 22), ("Page clicks", 18), ("Page avg. position", 24)];
         for (int i = 0; i < columns.Length; i++)
         {
             sheet.Column(i + 1).Width = columns[i].Width;
@@ -150,7 +207,7 @@ internal static class NeighborhoodSheets
     }
 
     // Use a numeric key per unique area ID. MATCH otherwise interprets wildcards and ignores case.
-    internal static void Link(ExcelWorksheet sheet, int row, int column, ExcelWorksheet target, int key, string label, int? scope = null)
+    internal static void Link(ExcelWorksheet sheet, int row, int column, ExcelWorksheet target, int key, string label, int? scope = null, bool queryReturn = false)
     {
         var sourceColumn = sheet.Dimension.End.Column;
         sheet.Cells[row, sourceColumn].Value = key;
@@ -160,7 +217,7 @@ internal static class NeighborhoodSheets
         // Query keys encode the area plus one bit for property (0) or page (1) scope.
         var current = $"INDEX(${from}:${from},ROW())";
         if (scope.HasValue) current = $"{current}*2+{scope.Value}";
-        if (sheet.Name.StartsWith(Queries, StringComparison.Ordinal)) current = $"INT({current}/2)";
+        if (queryReturn) current = $"INT({current}/2)";
         var match = $"MATCH({current},'{target.Name}'!${to}:${to},0)";
         cell.Formula = $"HYPERLINK(\"#'{target.Name}'!A\"&{match},\"{label}\")";
         cell.Style.Font.UnderLine = true;

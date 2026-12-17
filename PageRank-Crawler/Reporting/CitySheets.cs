@@ -12,10 +12,15 @@ internal static class CitySheets
         var empty = sites.Count == 0 ? "No locations identified. Capture individual location pages with structured addresses."
             : "No locations assigned to a city. Check Store Coverage for exclusions and verify structured addresses.";
         var summaries = new NeighborhoodSheets.Section(limit, index => NeighborhoodSheets.Start(package, Part("Cities", index),
-            plans.Count == 0 ? empty : "Grouped by structured address. Check Store Coverage for pages without a city assignment. Verify local usefulness before publishing.",
-            "City", true, ("City", 24), ("Evidence", 20), ("Region", 18), ("Country", 16), ("Next step", 53),
-            ("Eligible locations", 18), ("Held pages", 15), ("Directory pages", 18), ("Existing", 14), ("Redirect", 14),
-            ("Missing", 14), ("Unknown", 14), ("Directory title and URL", 65), ("Other local pages to check", 65)));
+            plans.Count == 0 ? empty : "Cities come from structured addresses. Suggested keywords are ideas. Keep GSC property and page counts separate. See Store Coverage for exclusions.",
+            "City", true, ("City", 24), ("Evidence", 20), ("Region", 18), ("Country", 16), ("Opportunity", 18),
+            ("Target keywords", 31), ("Suggested keywords", 36), ("Suggested URL", 46), ("Next step", 53),
+            ("Eligible locations", 18), ("Held pages", 15), ("Directory pages", 18),
+            ("Property queries", 19), ("Page queries", 19),
+            ("Existing", 14), ("Redirect", 14), ("Missing", 14), ("Unknown", 14),
+            ("Directory title and URL", 65), ("Other local pages to check", 65)));
+        var queryPages = new NeighborhoodSheets.QuerySection(package, limit, city: true);
+        var source = LocalKeywords.QuerySource(run);
         var details = new NeighborhoodSheets.Section(limit, index => NeighborhoodSheets.Start(package, Part("City Locations", index),
             plans.Count == 0 ? empty : "Each directory and location pair has one row. Verify missing links on the live page. Held pages are excluded from suggestions.",
             "City", false, ("City", 24), ("Return", 17), ("Region", 18), ("Country", 16), ("Link", 16),
@@ -23,7 +28,7 @@ internal static class CitySheets
             ("Saved link or hold", 52), ("Brand", 26), ("Address", 42), ("Location ID or URL", 40), ("Source", 70), ("Observed at", 32)));
 
         int key = 0;
-        foreach (var plan in plans)
+        foreach (var plan in plans.OrderBy(p => NeighborhoodSheets.Priority(p.Intent)))
         {
             key++;
             var market = plan.Market;
@@ -36,9 +41,14 @@ internal static class CitySheets
                 : plan.Directories.Count == 0 ? "No clear directory match in this crawl. Check existing city and location pages before planning a guide."
                 : plan.Directories.Count > 1 ? "Check which directories serve each location and review overlap before adding links."
                 : "Review this directory and verify its links to eligible locations.";
-            NeighborhoodSheets.Values(summary, row, 94, market.City, null, market.Region, market.Country, advice,
-                plan.Locations.Count, plan.Held.Count, plan.Directories.Count, Count("Existing"), Count("Redirect"),
+            var intent = plan.Intent;
+            NeighborhoodSheets.Values(summary, row, 94, market.City, null, market.Region, market.Country, intent.Opportunity,
+                NeighborhoodSheets.Terms(intent.Targets), NeighborhoodSheets.Suggestions(intent.Suggestions), intent.SuggestedUrl, advice,
+                plan.Locations.Count, plan.Held.Count, plan.Directories.Count, null, null, Count("Existing"), Count("Redirect"),
                 Count("Missing"), Count("Unknown"), Describe(plan.Directories), Describe(plan.LocalPages));
+            summary.Cells[row, 5].Style.Font.Bold = true;
+            queryPages.Write(summary, row, key, market.City, $"{market.City}, {market.Region}, {market.Country}",
+                intent.Queries ?? [], source);
             var first = true;
             void Destination(StoreSite site, StoreLink? link)
             {
@@ -65,5 +75,6 @@ internal static class CitySheets
         }
         summaries.Finish();
         details.Finish();
+        queryPages.Finish();
     }
 }

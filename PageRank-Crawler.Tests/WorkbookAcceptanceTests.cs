@@ -168,6 +168,7 @@ public class WorkbookAcceptanceTests
     {
         var run = Run();
         run.GscImported = true;
+        run.Keywords = ["car wash"];
         var areas = new List<NeighborhoodArea>();
         var padding = new string(' ', 33000);
         foreach (var name in new[] { "North", "East", "South" })
@@ -212,7 +213,7 @@ public class WorkbookAcceptanceTests
         }
         foreach (var plan in plans)
         {
-            var key = int.Parse(plan[26]);
+            var key = int.Parse(plan[plan.Sheet.Tables[0].Address.End.Column]);
             var destinations = stores.Where(r => r[13] == plan[20]).ToList();
             Assert.Equal("3", plan[8]);
             Assert.Equal(3, destinations.Count);
