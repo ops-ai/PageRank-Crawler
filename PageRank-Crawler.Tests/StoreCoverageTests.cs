@@ -98,6 +98,49 @@ public sealed class StoreCoverageTests : IDisposable
         Assert.All(StoreCoverage.Build(run, new()), s => Assert.Contains("Ambiguous", s.Reason));
     }
 
+    private static EvidenceRecord Address(string street) =>
+        new() { Kind = "address", Source = "raw", Values = new() { ["street"] = street } };
+
+    [Fact]
+    public void Inactive_missing_page_holds_a_crawl_only_address_match()
+    {
+        var inputs = NeighborhoodInputs.Load(Save("file", $$"""{"version":1,"stores":[{{Store}}]}"""));
+        var page = Page("elsewhere");
+        page.Study.Add(Address("1   WEST"));
+        var sites = StoreCoverage.Build(Snapshot(page), inputs);
+        Assert.DoesNotContain(sites, s => s.Eligible);
+        Assert.Contains(sites, s => s.Url == page.Url && s.Reason.Contains("Ambiguous"));
+        Assert.Contains(sites, s => s.Id == "a" && s.Reason.Contains("Inactive") && s.Reason.Contains("Missing page"));
+    }
+
+    [Fact]
+    public void Contradictory_inventory_and_publisher_addresses_are_visible_and_held()
+    {
+        var inputs = NeighborhoodInputs.Load(Save("file", $$"""{"version":1,"stores":[{{Store.Replace("false","true")}}]}"""));
+        var page = Page("a");
+        page.Study.Add(Address("2 East"));
+        var site = Assert.Single(StoreCoverage.Build(Snapshot(page), inputs));
+        Assert.False(site.Eligible);
+        Assert.Contains("Conflicting addresses", site.Reason);
+        Assert.Contains("1 West", site.Address);
+        Assert.Contains("2 East", site.Address);
+    }
+
+    [Fact]
+    public void Verified_brand_id_follows_the_canonical_join_independently_of_display_names()
+    {
+        var alias = Page("old", "1", brand: "blue-01");
+        alias.Canonical = Root + "new";
+        var sites = StoreCoverage.Build(Snapshot(alias, Page("new", brand: "Blue Wash")), new());
+        var target = Assert.Single(sites, s => s.Eligible);
+        Assert.Equal(alias.Canonical, target.Url);
+        Assert.Equal("blue-01", target.Brand);
+        Assert.Equal("1", target.Id);
+
+        var conflict = StoreCoverage.Build(Snapshot(alias, Page("new", "1", brand: "red-02")), new());
+        Assert.All(conflict, s => Assert.Contains("Conflicting brands", s.Reason));
+    }
+
     [Fact]
     public void Requires_internal_indexable_self_canonical_success()
     {

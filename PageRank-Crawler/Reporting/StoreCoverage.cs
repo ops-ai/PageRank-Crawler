@@ -21,8 +21,12 @@ internal static class StoreCoverage
         public HashSet<string> Ids = [];
         public HashSet<string> Holds = [];
         public HashSet<string> Sources = [];
-        public string Brand = "";
-        public string Address = "";
+        public string BrandId = "";
+        public string DisplayName = "";
+        public Dictionary<string, string> Addresses = [];
+        public void AddAddress(string address) =>
+            Addresses.TryAdd(NeighborhoodInputs.Normalize(address.Replace(',', ' ')), address);
+        public string Address => string.Join(" | ", Addresses.Values);
         public (double Lat, double Lng)? Point;
         public string Failure = "";
         public string Id => Ids.Count == 1 ? Ids.Single() : Url;
@@ -82,20 +86,22 @@ internal static class StoreCoverage
             if (group.Any(r => r.Ids.Count > 1)) Hold(group, "Ambiguous store identity");
             if (group.Where(r => r.Point != null).Select(r => r.Point).Distinct().Count() > 1)
                 Hold(group, "Conflicting coordinates");
-            if (group.Select(r => r.Brand).Where(b => b.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
-                Hold(group, "Conflicting brands");
+            if (ConflictingBrands(group)) Hold(group, "Conflicting brands");
+            if (ConflictingAddresses(group)) Hold(group, "Conflicting addresses");
         }
 
         // Never join a roster by proximity. Exact duplicate points or addresses need one identity.
-        var physical = rows.Values.Where(r => r.Point != null);
-        foreach (var group in physical.GroupBy(r => r.Point)) CheckIdentity(group);
-        foreach (var group in physical.Where(r => r.Address.Length > 0)
-            .GroupBy(r => NeighborhoodInputs.Normalize(r.Address))) CheckIdentity(group);
+        foreach (var group in rows.Values.Where(r => r.Point != null).GroupBy(r => r.Point))
+            CheckIdentity(group);
+        // A missing page still contributes roster evidence. Address alone cannot prove a join.
+        foreach (var group in rows.Values.SelectMany(row => row.Addresses.Keys.Select(address => (address, row)))
+            .GroupBy(pair => pair.address, pair => pair.row))
+            if (group.Select(r => r.Id).Distinct().Count() > 1) Hold(group, "Ambiguous physical identity");
 
         var sites = new List<StoreSite>();
         foreach (var group in rows.Values.GroupBy(r => r.Id).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
+            var brands = group.Select(r => r.BrandId).Where(b => b != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var holds = group.SelectMany(r => r.Holds).Distinct().ToArray();
             var sources = string.Join(" | ", group.SelectMany(r => r.Sources).Distinct());
             var chosen = false;
@@ -106,7 +112,8 @@ internal static class StoreCoverage
                 chosen |= reason == "";
                 var date = row.Page != null ? run.CrawledAt :
                     row.Store?.ObservedAt ?? row.Visibility.Max(f => (DateTimeOffset?)f.ObservedAt);
-                sites.Add(new(row.Id, row.Brand, row.Url, row.Address, row.Point?.Lat, row.Point?.Lng,
+                var brand = brands.Length == 1 ? brands[0] : row.BrandId != "" ? row.BrandId : row.DisplayName;
+                sites.Add(new(row.Id, brand, row.Url, row.Address, row.Point?.Lat, row.Point?.Lng,
                     reason == "", reason, sources, date == default(DateTimeOffset) ? null : date));
             }
         }
@@ -126,14 +133,22 @@ internal static class StoreCoverage
         foreach (var row in rows) row.Holds.Add(reason);
     }
 
+    private static bool ConflictingAddresses(IEnumerable<Candidate> group) =>
+        group.SelectMany(r => r.Addresses.Keys).Distinct().Count() > 1;
+
+    private static bool ConflictingBrands(IEnumerable<Candidate> group)
+    {
+        var verified = group.Any(r => r.BrandId != "");
+        return group.Select(r => verified ? r.BrandId : r.DisplayName).Where(b => b != "")
+            .Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1;
+    }
+
     private static void CheckIdentity(IEnumerable<Candidate> rows)
     {
         var group = rows.ToArray();
         if (group.Length < 2) return;
         if (group.SelectMany(r => r.Ids).Distinct().Count() > 1 ||
-            group.Select(r => r.Point).Distinct().Count() > 1 ||
-            group.Select(r => r.Brand).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1 ||
-            group.Select(r => NeighborhoodInputs.Normalize(r.Address)).Where(a => a != "").Distinct().Count() > 1)
+            ConflictingBrands(group) || ConflictingAddresses(group))
         {
             Hold(group, "Ambiguous physical identity");
             return;
@@ -146,8 +161,11 @@ internal static class StoreCoverage
 
     private static void ReadPage(RunSnapshot run, Candidate row)
     {
-        row.Brand = row.Store?.BrandId ?? "";
-        row.Address = row.Store?.Address ?? "";
+        if (row.Store is { } store)
+        {
+            row.BrandId = store.BrandId;
+            row.AddAddress(store.Address);
+        }
         if (row.Page is not { } page)
         {
             row.Failure = "Missing page";
@@ -162,8 +180,9 @@ internal static class StoreCoverage
         foreach (var record in owners.Concat(locations).Concat(geo).Concat(addresses))
             if (record.Source.Length > 0) row.Sources.Add(record.Source);
 
-        var brands = owners.Select(o => Value(o, "brandId")).Append(row.Brand)
+        var brands = owners.Select(o => Value(o, "brandId")).Append(row.BrandId)
             .Where(b => b != "").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        row.BrandId = brands.FirstOrDefault() ?? "";
         if (brands.Length > 1) row.Holds.Add("Conflicting brands");
         foreach (var owner in owners)
         {
@@ -182,8 +201,9 @@ internal static class StoreCoverage
             row.Failure = "Directory or multiple businesses";
             return;
         }
-        row.Brand = brands.FirstOrDefault() ?? names.FirstOrDefault() ?? "";
-        if (row.Address == "") row.Address = streets.FirstOrDefault() ?? "";
+        row.DisplayName = names.FirstOrDefault() ?? "";
+        if (streets.Length == 1) row.AddAddress(streets[0]);
+        if (row.Addresses.Count > 1) row.Holds.Add("Conflicting addresses");
         if (new[] { page.Title, page.H1 }.Any(s => s.Contains("coming soon", StringComparison.OrdinalIgnoreCase)))
             row.Holds.Add("Coming soon");
         if (new[] { page.Title, page.H1 }.Any(s =>
