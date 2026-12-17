@@ -1,3 +1,5 @@
+using PageRank_Crawler.Models;
+
 namespace PageRank_Crawler.Reporting;
 
 /// <summary>Plain-language meaning and next step for each issue code, shown on the Summary sheet.</summary>
@@ -37,4 +39,36 @@ public static class IssueGuide
     public static string Meaning(string code) => Entries.TryGetValue(code, out var entry) ? entry.Meaning : "";
 
     public static string Action(string code) => Entries.TryGetValue(code, out var entry) ? entry.Action : "";
+
+    internal static (string Action, string Reason) Decision(string family, string subject,
+        IReadOnlyList<Issue> issues, SnapshotPage? page)
+    {
+        var reason = Meaning(family);
+        return family switch
+        {
+            "duplicate-title" when issues.Any(i => i.Code == "duplicate-h1") =>
+                ("Do the pages serve the same purpose, or should their titles and headings distinguish them?",
+                 "The same pages share both a title and a main heading."),
+            "duplicate-title" => ("Do these pages serve different purposes and need distinct titles?", reason),
+            "duplicate-h1" => ("Does the heading describe each page accurately?", reason),
+            "orphan-page" => subject switch
+            {
+                "indexable" => ("Which pages belong in navigation, and where should visitors find them?", reason),
+                "noindex" => ("Is exclusion intentional? Verify the sitemap and indexing directive before adding links.", reason),
+                "redirect" => ("Is the destination correct, and should the sitemap point directly to it?", reason),
+                _ => ("Verify indexing and sitemap intent before adding links.",
+                    $"{reason} The recorded indexing reason is {(string.IsNullOrWhiteSpace(page?.IndexableReason) ? "unknown" : page.IndexableReason)}.")
+            },
+            "missing-h1" => ("Should the visible page heading be marked up as an H1?", reason),
+            "missing-meta-description" => ("Would a tailored search snippet help visitors choose these pages?", reason),
+            "high-pagerank-low-impressions" when page?.HasSearchPerformanceRow != true =>
+                ("Check Search Console coverage before assessing this page.",
+                    "A verified performance row is unavailable. Impression count is unknown."),
+            "near-duplicate" => ("Do these pages serve distinct searches or should they be consolidated?", reason),
+            "keyword-without-page" => ("Should these terms be tracked for this site?", reason),
+            "query-missing-from-keywords" => ("Which search queries should be added to the keyword list?", reason),
+            _ when reason.Length == 0 => ("Verify the recorded observation before making changes.", family),
+            _ => (Action(family), reason)
+        };
+    }
 }
