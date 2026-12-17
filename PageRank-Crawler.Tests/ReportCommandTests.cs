@@ -92,6 +92,64 @@ public sealed class ReportCommandTests : IDisposable
     }
 
     [Fact]
+    public void Replay_rejects_an_intermediate_link_in_the_snapshot_chain()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var input = FilePath("snapshot.json");
+        var output = FilePath("report.xlsx");
+        var original = FilePath("original.json");
+        File.WriteAllText(original, "{}");
+        File.CreateSymbolicLink(output, "original.json");
+        File.CreateSymbolicLink(input, "report.xlsx");
+        var before = File.ReadAllBytes(input);
+
+        Assert.Throws<ArgumentException>(() => ReportCommand.Run(new(), [input, output]));
+
+        Assert.Equal(before, File.ReadAllBytes(input));
+        Assert.Equal(before, File.ReadAllBytes(original));
+    }
+
+    [Theory]
+    [InlineData("captures/run/capture.xlsx")]
+    [InlineData("child/../capture.xlsx")]
+    public void Replay_rejects_an_alias_in_a_parent_of_the_destination_directory(string snapshotTarget)
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        Directory.CreateDirectory(FilePath("captures/run/child"));
+        Directory.CreateSymbolicLink(FilePath("child"), FilePath("captures/run/child"));
+        Directory.CreateSymbolicLink(FilePath("alias"), FilePath("captures"));
+        var input = FilePath("snapshot.json");
+        var original = FilePath("captures/run/capture.xlsx");
+        var output = FilePath("alias/run/capture.xlsx");
+        File.WriteAllText(original, "{}");
+        File.CreateSymbolicLink(input, snapshotTarget);
+        var before = File.ReadAllBytes(input);
+
+        Assert.Throws<ArgumentException>(() => ReportCommand.Run(new(), [input, output]));
+
+        Assert.Equal(before, File.ReadAllBytes(input));
+        Assert.Equal(before, File.ReadAllBytes(original));
+    }
+
+    [Fact]
+    public void Replay_rejects_an_output_link_to_the_selected_snapshot()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var input = FilePath("snapshot.json");
+        var output = FilePath("report.xlsx");
+        File.WriteAllText(input, "{}");
+        File.CreateSymbolicLink(output, input);
+        var before = File.ReadAllBytes(input);
+
+        Assert.Throws<ArgumentException>(() => ReportCommand.Run(new(), [input, output]));
+
+        Assert.Equal(before, File.ReadAllBytes(input));
+    }
+
+    [Fact]
     public void Publication_replaces_both_reports_with_identical_bytes()
     {
         var first = FilePath("one.xlsx");

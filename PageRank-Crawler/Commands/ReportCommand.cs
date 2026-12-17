@@ -13,10 +13,39 @@ public static class ReportCommand
         var input = Path.GetFullPath(args[0]);
         var output = Path.GetFullPath(args[1]);
         if (!string.Equals(Path.GetExtension(output), ".xlsx", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(input, output, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(File.ResolveLinkTarget(input, returnFinalTarget: true)?.FullName, output, StringComparison.OrdinalIgnoreCase))
+            FileAliases(input).Intersect(FileAliases(output), StringComparer.OrdinalIgnoreCase).Any())
             throw new ArgumentException("Choose an .xlsx output path distinct from the snapshot.");
 
         ExcelReport.Write(RunSnapshotStore.Load(input), output);
+    }
+
+    // Replacing an intermediate link can redirect the input even if its final target is untouched.
+    private static IEnumerable<string> FileAliases(string path)
+    {
+        // Resolve parent aliases from the root down before following each file link.
+        for (var links = 0; links <= 40; links++)
+        {
+            var current = Path.GetPathRoot(path)!;
+            var parts = path[current.Length..].Split(Path.DirectorySeparatorChar);
+            for (var index = 0; index < parts.Length; index++)
+            {
+                var entry = Path.GetFullPath(parts[index], current);
+                var isFile = index == parts.Length - 1;
+                if (isFile) yield return entry;
+
+                FileSystemInfo info = isFile ? new FileInfo(entry) : new DirectoryInfo(entry);
+                if (info.LinkTarget is { } target)
+                {
+                    // Resolve ".." only after the preceding directory links have been followed.
+                    path = Path.Combine(current, target, Path.Combine(parts[(index + 1)..]));
+                    break;
+                }
+
+                if (isFile) yield break;
+                current = entry;
+            }
+        }
+
+        throw new IOException("Too many symbolic links in report path.");
     }
 }
