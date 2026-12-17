@@ -158,9 +158,15 @@ It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it th
 
 **Fix First** ranks confirmed repairs by impact and distinct affected pages. **Needs Review** groups decisions that need an owner. Follow either list to **Affected Pages** for the evidence and return by ID. Clear filters on the destination if a row is hidden. **Crawl Summary** links to the available sheets in tab order and gives capture limits, page counts, Search Console scope and original issue totals.
 
+**PageRank** is the fifth tab. Open it from **Fix First** or **Crawl Summary** to see which URLs receive the most internal link authority. PageRank uses all internal links. Indexable PageRank weights link placement, excludes nofollow links and follows redirects and canonicals to eligible destinations. Both scores describe this crawl. Google search positions and Search Console traffic are separate measurements.
+
+Equal PageRank scores share a rank, with URLs in ordinal order within each tie. Blank scores mean the URL had no saved score or was outside that graph. URLs found only in Search Console stay in **Page Stats** with blank scores. Blank click depth means no path was measured. To investigate a URL, filter **Link Detail** by destination or match its evidence IDs in **Affected Pages**. Priority shows the highest impact among the associated findings.
+
 **Issue Detail** keeps one row per saved issue with the original code, URL, detail, priority and decision ID when assigned. Several rows can share a decision, and a single repair can affect many pages. **Opportunities** repeats the Search Console subset after import. An unmeasured low-impressions issue stays in the raw tables for coverage only. Page performance cells distinguish verified zeroes from unavailable values (blank) and label legacy nonzero values without a row marker.
 
-**Internal Links** counts graph rows by direction. Inbound excludes external links. Outbound includes them. **Link Detail** retains source, destination, anchor, region and occurrence count for each edge. **Keyword Coverage** combines weighted scores and separate placement totals with the number of matching pages. **Keyword Targeting** shows the best page and competition. Empty inputs are identified on the sheets.
+**Internal Links** counts graph rows by direction. Inbound excludes external links. Outbound includes them. **Link Detail** retains source, destination, anchor, region and occurrence count for each edge. **Keyword Coverage** combines weighted scores and separate placement totals with the number of matching pages.
+
+**Keyword Targeting** shows one row per term recoverable from saved hits and `keyword-without-page` issues. **BestUrl** and the placement counts describe the highest scoring match. **BestIndexableTarget** requires a title, H1 or URL match on an indexable page. The strongest qualifying match wins, with ties settled by indexable PageRank and then URL. **IndexablePageRank** belongs to that target. A term with matches elsewhere shows **No indexable target**. **No matches recorded** means the snapshot contains the missing-target issue alone. Page traffic cannot establish which keyword earned a click.
 
 **Finding History** compares each check and subject across earlier captures. Replaying or reimporting a capture keeps its original identity (site, start URL and UTC crawl time). A single observation is Baseline. Comparable later observations can be New, Persistent, Resolved or Regression. Missing coverage can leave a finding Unverified or a partly rechecked group with a blank net change. Review predecessor IDs and previous evidence before interpreting a changed group.
 
@@ -172,7 +178,7 @@ The first four tabs are **Fix First**, **Needs Review**, **Affected Pages** and 
 | --- | --- |
 | Decisions | Finding History and Issue Detail accompany the four opening tabs. |
 | Locations | Store Coverage when there are sites or exclusions. Neighborhoods and Nearby Stores for discovered or selected places. Neighborhood Queries when query rows match. |
-| Crawl | Page Stats, Raw vs Rendered, Robots Blocked, Redirects & Canonicals, Orphan Pages, Crawl Traps, Near Duplicates and Structured Data. Captures with the evidence catalog also have Crawl Evidence and Content. |
+| Crawl | PageRank, Page Stats, Raw vs Rendered, Robots Blocked, Redirects & Canonicals, Orphan Pages, Crawl Traps, Near Duplicates and Structured Data. Captures with the evidence catalog also have Crawl Evidence and Content. |
 | Links and keywords | Internal Links, Link Detail, Keyword Coverage and Keyword Targeting. Link Suggestions appears when suggestions exist. |
 | Search Console | GSC Pages, GSC Queries, Opportunities, Title Match, GSC Breakdown Sample and Query Coverage Sample after import. Each sample shows at most 10,000 rows. |
 | Visibility and imports | Visibility and Visibility Findings for saved checks. Data Sources for optional import mappings. Supplied files enable Registry Events, CrUX Observations and Merchant Offers. CrUX and merchant rows are capped at the first 10,000 per sheet. |

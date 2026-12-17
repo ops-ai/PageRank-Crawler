@@ -95,7 +95,9 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         var findings = FindingBuilder.Build(snapshot);
-        var destinations = ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings), limit);
+        var ranked = FindingPriority.Rank(snapshot, findings);
+        var destinations = ActionSheets.Write(package, ranked, limit);
+        PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         var sites = StoreCoverage.Build(snapshot, inputs);
         NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites), limit);
@@ -157,7 +159,7 @@ public static class ExcelReport
         const string noKeywords = "No keyword rows saved. Check the keyword input and crawl coverage.";
         AddRows("Keyword Coverage", KeywordCoverage(snapshot.KeywordHits),
             snapshot.KeywordHits.Count == 0 ? noKeywords : "No positive keyword matches in saved rows.");
-        AddRows("Keyword Targeting", Targeting(snapshot), noKeywords);
+        AddRows("Keyword Targeting", Targeting(snapshot, pages), noKeywords);
 
         if (snapshot.GscImported)
         {
@@ -532,7 +534,7 @@ public static class ExcelReport
             {
                 Direction = direction, Url = group.Key,
                 Links = group.Count(),
-                PageRank = pages.TryGetValue(group.Key, out var page) ? page.PageRank : 0
+                PageRank = PageRankSheet.Raw(pages.GetValueOrDefault(group.Key))
             })
             .OrderByDescending(row => row.Links);
     }
@@ -554,29 +556,43 @@ public static class ExcelReport
             .OrderByDescending(row => row.Score);
     }
 
-    private static IEnumerable<KeywordTargetRow> Targeting(RunSnapshot snapshot)
+    private static IEnumerable<KeywordTargetRow> Targeting(RunSnapshot snapshot, Dictionary<string, SnapshotPage> pages)
     {
-        var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
-        return snapshot.KeywordHits.GroupBy(hit => hit.Keyword, StringComparer.Ordinal)
-            .Select(group =>
+        var hits = snapshot.KeywordHits.ToLookup(hit => hit.Keyword, StringComparer.Ordinal);
+        // Saved runs omit the input file. Unmatched terms survive only in these detector messages.
+        var missing = snapshot.Issues.Where(issue => issue.Code == "keyword-without-page")
+            .Select(issue => issue.Detail.Split('"'))
+            .Where(parts => parts.Length >= 3)
+            .Select(parts => string.Join('"', parts[1..^1]).Trim().ToLowerInvariant())
+            .Where(term => term.Length > 0);
+        return hits.Select(group => group.Key).Union(missing, StringComparer.Ordinal)
+            .Select(keyword =>
             {
-                var best = group.OrderByDescending(hit => hit.Score).First();
-                pages.TryGetValue(best.Url, out var page);
+                var group = hits[keyword];
+                var best = group.MaxBy(hit => hit.Score);
+                var target = group.Where(hit => (hit.TitleHits > 0 || hit.H1Hits > 0 || hit.UrlHits > 0) &&
+                        pages.GetValueOrDefault(hit.Url) is { Indexable: true, GscOnly: false })
+                    .OrderByDescending(hit => hit.Score)
+                    .ThenByDescending(hit => pages[hit.Url].IndexablePageRank)
+                    .ThenBy(hit => hit.Url, StringComparer.Ordinal)
+                    .FirstOrDefault();
                 return new KeywordTargetRow
                 {
-                    Keyword = group.Key,
-                    BestUrl = best.Score > 0 ? best.Url : "",
-                    Score = best.Score,
-                    CompetingPages = group.Count(hit => hit.TitleHits > 0 || hit.H1Hits > 0),
-                    IndexablePageRank = page?.IndexablePageRank ?? 0,
-                    TitleHits = best.TitleHits,
-                    H1Hits = best.H1Hits,
-                    UrlHits = best.UrlHits,
-                    BodyCount = best.BodyCount,
-                    AnchorHits = best.AnchorHits
+                    Keyword = keyword,
+                    Status = target != null ? "Target found" : best == null ? "No matches recorded" : "No indexable target",
+                    BestIndexableTarget = target?.Url,
+                    IndexablePageRank = target == null ? null : PageRankSheet.Indexable(pages[target.Url]),
+                    BestUrl = best?.Score > 0 ? best.Url : null,
+                    Score = best?.Score,
+                    CompetingPages = best == null ? null : group.Count(hit => hit.TitleHits > 0 || hit.H1Hits > 0),
+                    TitleHits = best?.TitleHits,
+                    H1Hits = best?.H1Hits,
+                    UrlHits = best?.UrlHits,
+                    BodyCount = best?.BodyCount,
+                    AnchorHits = best?.AnchorHits
                 };
             })
-            .OrderByDescending(row => row.Score);
+            .OrderByDescending(row => row.Score).ThenBy(row => row.Keyword, StringComparer.Ordinal);
     }
 
     private static IEnumerable<RedirectRow> RedirectRows(RunSnapshot snapshot)
@@ -603,7 +619,7 @@ public static class ExcelReport
         public string Direction { get; set; } = "";
         public string Url { get; set; } = "";
         public int Links { get; set; }
-        public double PageRank { get; set; }
+        public double? PageRank { get; set; }
     }
 
     private sealed class KeywordRollup
@@ -617,15 +633,17 @@ public static class ExcelReport
     private sealed class KeywordTargetRow
     {
         public string Keyword { get; set; } = "";
-        public string BestUrl { get; set; } = "";
-        public int Score { get; set; }
-        public int CompetingPages { get; set; }
-        public double IndexablePageRank { get; set; }
-        public int TitleHits { get; set; }
-        public int H1Hits { get; set; }
-        public int UrlHits { get; set; }
-        public int BodyCount { get; set; }
-        public int AnchorHits { get; set; }
+        public string Status { get; set; } = "";
+        public string? BestIndexableTarget { get; set; }
+        public double? IndexablePageRank { get; set; }
+        public string? BestUrl { get; set; }
+        public int? Score { get; set; }
+        public int? CompetingPages { get; set; }
+        public int? TitleHits { get; set; }
+        public int? H1Hits { get; set; }
+        public int? UrlHits { get; set; }
+        public int? BodyCount { get; set; }
+        public int? AnchorHits { get; set; }
     }
 
     private sealed class UrlDetailRow
@@ -661,14 +679,14 @@ public static class ExcelReport
         pages.Count > 0 && pages.All(p => PerformanceValue(p, p.Clicks).HasValue)
             ? pages.Sum(p => p.Clicks) : "Unavailable";
 
-    private static double? PerformanceValue(SnapshotPage page, double value) =>
+    internal static double? PerformanceValue(SnapshotPage page, double value) =>
         page.HasSearchPerformanceRow == true || value != 0 ? value : null;
 
     private static bool HasPerformance(SnapshotPage page) =>
         page.HasSearchPerformanceRow == true || page.Impressions > 0 || page.Clicks > 0 ||
         page.Ctr > 0 || page.AvgPosition > 0;
 
-    private static string PerformanceStatus(SnapshotPage page) => page.HasSearchPerformanceRow == true
+    internal static string PerformanceStatus(SnapshotPage page) => page.HasSearchPerformanceRow == true
         ? "observed" : HasPerformance(page) ? "legacy values (unverified)" : "unmeasured";
 
     private sealed class PageStatRow
@@ -683,8 +701,8 @@ public static class ExcelReport
         public string IndexableTarget { get; set; } = "";
         public bool InSitemap { get; set; }
         public bool RobotsAllowed { get; set; }
-        public double PageRank { get; set; }
-        public double IndexablePageRank { get; set; }
+        public double? PageRank { get; set; }
+        public double? IndexablePageRank { get; set; }
         public int InboundLinks { get; set; }
         public int OutboundLinks { get; set; }
         public string Title { get; set; } = "";
@@ -719,8 +737,8 @@ public static class ExcelReport
             IndexableTarget = page.IndexableTarget,
             InSitemap = page.InSitemap,
             RobotsAllowed = page.RobotsAllowed,
-            PageRank = page.PageRank,
-            IndexablePageRank = page.IndexablePageRank,
+            PageRank = PageRankSheet.Raw(page),
+            IndexablePageRank = PageRankSheet.Indexable(page),
             InboundLinks = page.InboundLinks,
             OutboundLinks = page.OutboundLinks,
             Title = page.Title,
@@ -788,7 +806,7 @@ public static class ExcelReport
         public double? Impressions { get; set; }
         public double? Ctr { get; set; }
         public double? AvgPosition { get; set; }
-        public double IndexablePageRank { get; set; }
+        public double? IndexablePageRank { get; set; }
         public string Performance { get; set; } = "";
         public string CoverageState { get; set; } = "";
         public string IndexVerdict { get; set; } = "";
@@ -804,7 +822,7 @@ public static class ExcelReport
             Impressions = PerformanceValue(page, page.Impressions),
             Ctr = PerformanceValue(page, page.Ctr),
             AvgPosition = PerformanceValue(page, page.AvgPosition),
-            IndexablePageRank = page.IndexablePageRank,
+            IndexablePageRank = PageRankSheet.Indexable(page),
             Performance = PerformanceStatus(page),
             CoverageState = page.CoverageState,
             IndexVerdict = page.IndexVerdict,
