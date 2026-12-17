@@ -1,0 +1,324 @@
+using PageRank_Crawler.Evidence;
+using PageRank_Crawler.Models;
+using PageRank_Crawler.Visibility;
+
+namespace PageRank_Crawler.Reporting;
+
+public sealed record HistoryRow(
+    string Id, string Status, string LastVerifiedState, DateTimeOffset? LastVerifiedAt,
+    int? PreviousPages, int ObservedPages, int? NetChange,
+    IReadOnlyList<string> Added, IReadOnlyList<string> Removed, IReadOnlyList<string> Unverified,
+    string ScopeNote, IReadOnlyList<string> Predecessors, IReadOnlyList<FindingEvidence> PriorEvidence,
+    string Subject, string Check, bool HasCurrent);
+
+public static class FindingHistory
+{
+    private const string Broken = "error-with-inbound-links";
+
+    private static string Host(RunSnapshot run) =>
+        (run.Host.Length == 0 && Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var uri)
+            ? uri.Host : run.Host).TrimEnd('.').ToLowerInvariant();
+
+    private static string Start(RunSnapshot run) =>
+        Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var uri)
+            ? uri.GetLeftPart(UriPartial.Query) : run.StartUrl;
+
+    private static bool Earlier(RunSnapshot current, RunSnapshot prior) =>
+        prior.CrawledAt != default && prior.CrawledAt < current.CrawledAt && Host(prior) == Host(current);
+
+    public static IReadOnlyList<HistoryRow> Compare(RunSnapshot current, IEnumerable<RunSnapshot> prior) =>
+        Fold(current, prior.Where(run => Earlier(current, run)).OrderBy(run => run.CrawledAt)
+            .DistinctBy(run => (Start(run), run.CrawledAt.UtcTicks)));
+
+    public static IReadOnlyList<HistoryRow> CompareSaved(RunSnapshot current, string runsRoot,
+        CancellationToken cancellationToken = default)
+    {
+        // Folder names can reflect a copy date. Index just identities and paths, never an array
+        // of deserialized captures. The second pass releases each run after updating the checks.
+        var host = Host(current);
+        if (host.Length == 0 || Uri.CheckHostName(host) == UriHostNameType.Unknown)
+            return Compare(current, []);
+        var paths = RunSnapshotStore.List(runsRoot, host);
+        var directory = Path.Combine(runsRoot, host);
+        var index = new Dictionary<(long Ticks, string Start), string>();
+        if (Directory.Exists(directory))
+        {
+            foreach (var folder in Directory.EnumerateDirectories(directory))
+                if (DateTime.TryParseExact(Path.GetFileName(folder), "yyyyMMdd-HHmmss",
+                        System.Globalization.CultureInfo.InvariantCulture, default, out _) &&
+                    !File.Exists(Path.Combine(folder, "snapshot.json")))
+                    Gap(folder, nameof(FileNotFoundException));
+        }
+        foreach (var path in paths)
+            if (Read(path) is { } run && Earlier(current, run))
+                index.TryAdd((run.CrawledAt.UtcTicks, Start(run)), path);
+        return Fold(current, Ordered());
+
+        IEnumerable<RunSnapshot> Ordered()
+        {
+            foreach (var (key, path) in index.OrderBy(pair => pair.Key.Ticks))
+                if (Read(path) is { } run && Earlier(current, run) && key == (run.CrawledAt.UtcTicks, Start(run)))
+                    yield return run;
+        }
+
+        RunSnapshot? Read(string path)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var run = RunSnapshotStore.Load(path);
+                if (run.CrawledAt == default || run.Host == null || run.StartUrl == null ||
+                    run.Pages == null || run.Issues == null || run.Links == null || run.Queries == null ||
+                    run.KeywordHits == null || run.Duplicates == null || run.Pages.Any(p => p?.Url == null) ||
+                    run.Pages.DistinctBy(p => p.Url).Count() != run.Pages.Count)
+                    throw new InvalidDataException();
+                return run;
+            }
+            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException
+                or InvalidDataException or UnauthorizedAccessException)
+            {
+                Gap(Path.GetDirectoryName(path)!, ex.GetType().Name);
+                return null;
+            }
+        }
+
+        void Gap(string folder, string reason)
+        {
+            var gap = EvidenceRecord.At("historyGap", Path.GetFileName(folder), "historical snapshot");
+            if (current.Study.Any(r => r.Kind == gap.Kind && r.Subject == gap.Subject)) return;
+            gap.Put("reason", reason);
+            current.Study.Add(gap);
+        }
+    }
+
+    private sealed record Key(string Check, string Subject, string? Page = null);
+    private sealed record Observation(string Id, string Family, string Subject, DateTimeOffset At,
+        CrawlLimits? Limits, string Start, string? Representation, string[] Members, FindingEvidence[] Evidence);
+
+    private sealed class Track(Observation? current)
+    {
+        public Observation? Current { get; } = current;
+        public Observation? Previous { get; set; }
+        public DateTimeOffset? Cleared { get; set; }
+        public bool Open => Previous != null && Cleared == null;
+        public bool Removed { get; set; }
+    }
+
+    private static Key Identity(Finding finding, FindingEvidence e) => e.Check switch
+    {
+        Broken => new(e.Check, e.Subject, e.SourceUrl),
+        "near-duplicate" when e.TargetUrl != null => string.CompareOrdinal(e.Subject, e.TargetUrl) < 0
+            ? new(e.Check, e.Subject, e.TargetUrl) : new(e.Check, e.TargetUrl, e.Subject),
+        "striking-distance" or "query-missing-from-keywords" => new(e.Check, e.Subject, e.PageUrl),
+        _ when e.Surface.Length > 0 => new(e.Check, finding.Subject),
+        _ => new(e.Check, e.Subject)
+    };
+
+    private static Dictionary<Key, Observation> Observations(RunSnapshot run, Coverage coverage)
+    {
+        var result = new Dictionary<Key, Observation>();
+        foreach (var finding in FindingBuilder.Build(run))
+        {
+            var members = finding.Family == "high-pagerank-low-impressions"
+                ? coverage.Indexable : finding.PageUrls.ToArray();
+            foreach (var group in finding.Evidence.GroupBy(e => Identity(finding, e)))
+            {
+                var key = group.Key;
+                var page = key.Check == Broken ? key.Page : group.First().PageUrl;
+                result[key] = new(finding.Id, finding.Family, finding.Subject, run.CrawledAt, run.Limits,
+                    coverage.StartUrl, coverage.Representation(page), members, group.ToArray());
+            }
+        }
+        return result;
+    }
+
+    private static IReadOnlyList<HistoryRow> Fold(RunSnapshot current, IEnumerable<RunSnapshot> ordered)
+    {
+        var now = new Coverage(current);
+        var tracks = Observations(current, now).ToDictionary(pair => pair.Key, pair => new Track(pair.Value));
+        foreach (var run in ordered)
+        {
+            var coverage = new Coverage(run);
+            var positives = Observations(run, coverage);
+            foreach (var (key, positive) in positives)
+            {
+                if (!tracks.TryGetValue(key, out var track)) tracks.Add(key, track = new(null));
+                track.Previous = positive;
+                track.Cleared = null;
+            }
+            foreach (var (key, track) in tracks)
+                if (!positives.ContainsKey(key) && coverage.Clear(key, track.Previous ?? track.Current!))
+                    track.Cleared = run.CrawledAt;
+        }
+
+        // A split may give two current IDs to one old group. Assign each continuing check
+        // to its actual successor and keep unmatched checks with an unambiguous successor.
+        var successors = tracks.Values.Where(t => t.Open && t.Current != null)
+            .GroupBy(t => t.Previous!.Id).ToDictionary(g => g.Key, g => g.Select(t => t.Current!.Id).Distinct().ToArray());
+        string Group(Track t) => t.Current?.Id ??
+            (successors.GetValueOrDefault(t.Previous!.Id) is [var id] ? id : t.Previous.Id);
+        foreach (var (key, track) in tracks)
+            if (track.Current == null)
+                track.Removed = now.Clear(key, track.Previous!);
+
+        var gaps = current.Study.Count(r => r.Kind == "historyGap");
+        return tracks.Values.Where(t => t.Current != null || t.Open || !t.Removed).GroupBy(Group)
+            .Select(g => Row(g.Key, g.ToArray(), current.CrawledAt, gaps))
+            .OrderBy(row => row.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    private static HistoryRow Row(string id, Track[] tracks, DateTimeOffset at, int gaps)
+    {
+        var before = tracks.Where(t => t.Open).Select(t => t.Previous!).ToArray();
+        var active = tracks.Where(t => t.Current != null).Select(t => t.Current!).ToArray();
+        var deferred = tracks.Where(t => t.Current == null && !t.Removed).Select(t => t.Previous!).ToArray();
+        var cleared = tracks.Where(t => t.Removed).Select(t => t.Previous!).ToArray();
+        var status = active.Length == 0 ? deferred.Length > 0 ? "Unverified" : "Resolved"
+            : before.Length > 0 ? "Persistent"
+            : tracks.Any(t => t.Current != null && t.Previous != null) ? "Regression"
+            : tracks.Where(t => t.Current != null).All(t => t.Cleared != null) ? "New" : "Baseline";
+        var oldPages = Pages(before);
+        var pages = Pages(active);
+        var reference = active.FirstOrDefault() ?? before.FirstOrDefault() ?? deferred[0];
+        var notes = new List<string>();
+        if (deferred.Length > 0) notes.Add("Comparable recheck unavailable. Review the saved inputs and crawl coverage.");
+        if (status == "Baseline") notes.Add("First comparable observation.");
+        if (gaps > 0) notes.Add($"History gap ({gaps} unreadable or missing snapshots).");
+        var lastClear = status == "Unverified" && before.Length == 0;
+        var last = lastClear ? tracks.Max(t => t.Cleared) : status == "Resolved" ? at :
+            (active.Length > 0 ? active : deferred).Max(o => o.Evidence.Max(e => e.ObservedAt ?? o.At));
+        return new(id, status, status == "Resolved" || lastClear ? "Clear" : "Present",
+            last == default(DateTimeOffset) ? null : last,
+            status == "Baseline" ? null : oldPages.Count, pages.Count,
+            status == "Baseline" || deferred.Length > 0 ? null : pages.Count - oldPages.Count,
+            status == "Baseline" ? [] : Subjects(active).Except(Subjects(before)).ToArray(),
+            Subjects(cleared).Except(Subjects(active)).Except(Subjects(deferred)).ToArray(), Subjects(deferred), string.Join(" ", notes),
+            tracks.Select(t => t.Previous?.Id).OfType<string>().Distinct().Order().ToArray(),
+            tracks.Where(t => t.Previous != null).SelectMany(t => t.Previous!.Evidence).ToArray(), reference.Subject, reference.Family, active.Length > 0);
+
+        static HashSet<string> Pages(Observation[] rows) => rows.SelectMany(o => o.Evidence)
+            .SelectMany(e => e.Check == "near-duplicate" ? new[] { e.PageUrl, e.TargetUrl } : [e.PageUrl])
+            .OfType<string>().ToHashSet();
+
+        static string[] Subjects(Observation[] rows) => rows.SelectMany(o => o.Evidence)
+            .SelectMany(e => e.Check switch
+            {
+                "striking-distance" or "query-missing-from-keywords" when e.PageUrl != null => new[] { $"{e.Subject} on {e.PageUrl}" },
+                "near-duplicate" when e.TargetUrl != null => [e.Subject, e.TargetUrl],
+                _ => [e.PageUrl ?? e.Subject]
+            }).Distinct().Order(StringComparer.Ordinal).ToArray();
+    }
+
+    // Whitelist only positive evidence of a clean check. Absence in Issues, an unrelated
+    // successful page fetch or a missing optional input is never enough.
+    private sealed class Coverage(RunSnapshot run)
+    {
+        public string StartUrl { get; } = Start(run);
+        public string[] Indexable { get; } = run.Pages.Where(p => p.Indexable).Select(p => p.Url)
+            .Order(StringComparer.Ordinal).ToArray();
+        private readonly Dictionary<string, SnapshotPage> pages = run.Pages.ToDictionary(p => p.Url);
+        private readonly ILookup<string, SnapshotLink> outgoing = run.Links.ToLookup(l => l.From);
+        private readonly ILookup<string, KeywordHit> keywords = run.KeywordHits.ToLookup(h => h.Keyword,
+            StringComparer.OrdinalIgnoreCase);
+        private readonly ILookup<(string, string), GscQueryRow> queries = run.Queries.ToLookup(q => (q.Query, q.Page));
+
+        public string? Representation(string? url) =>
+            url == null || !pages.TryGetValue(url, out var p) ? null :
+            p.Document?.Rendered != null ? "rendered" : p.Document?.Raw != null ? "raw" : p.Diagnostics?.Representation;
+
+        private bool Fetched(string url, out SnapshotPage page) =>
+            pages.TryGetValue(url, out page!) && page is { StatusCode: 200, RobotsAllowed: true, GscOnly: false }
+            && string.IsNullOrWhiteSpace(page.Error) && string.IsNullOrWhiteSpace(page.Http?.Error)
+            && page.Http is not ({ BodyTruncated: true } or { TextTruncated: true } or { ReceivedHeaders: false }
+                or { TransportError.Length: > 0 } or { Status: >= 400 });
+
+        public bool Clear(Key key, Observation observation)
+        {
+            var (check, subject, source) = key;
+            var evidence = observation.Evidence[0];
+            bool comparable = observation.Start == StartUrl && observation.Limits == run.Limits;
+            if (evidence.Surface.Length > 0)
+            {
+                // These checks emit Context only for a successful comparison. Other
+                // context rows (e.g. peers without a profile) do not confirm a clear.
+                return run.Visibility?.Findings.Any(v => v.Check is 1 or 2 or 4 &&
+                    $"visibility-{v.Check}-{v.Surface}" == check && v.Subject == evidence.Subject &&
+                    v.Outcome == VisibilityReport.Context && v.ObservedAt != default &&
+                    (evidence.ObservedAt == null || (run.CrawledAt > observation.At
+                        ? v.ObservedAt > evidence.ObservedAt : v.ObservedAt < evidence.ObservedAt))) == true;
+            }
+            if (check is "striking-distance" or "query-missing-from-keywords")
+                return run.GscImported && queries[(subject, source ?? "")].Any(q =>
+                    q.Impressions > 0 && (check == "striking-distance"
+                        ? q.Position > 0 && q.Position is < 8 or > 20
+                        : keywords[subject].Any()));
+            if (check == "keyword-without-page")
+                return keywords[subject].Any(hit => (hit.H1Hits > 0 || hit.TitleHits > 0 || hit.UrlHits > 0) &&
+                    Fetched(hit.Url, out var match) && match.Indexable);
+            if (check == Broken)
+            {
+                if (source == null) return Fetched(subject, out _);
+                if (!Fetched(source, out var from)) return false;
+                var links = outgoing[source];
+                if (links.Any(l => l.To == subject && !l.External && !l.Nofollow))
+                    return Fetched(subject, out _);
+                return Representation(source) is { } mode && mode == observation.Representation
+                    && from.OutboundLinks == links.Count() && from.Document != null
+                    && Analysis.SiteDiagnostics.Effective(from.Document) is { SampleLimitReached: false } document
+                    && !document.Anchors.Any(a => a.Href == subject);
+            }
+
+            if (!Fetched(subject, out var page)) return false;
+            bool indexed = page.Indexable;
+            bool inspection = run.GscImported && page.InspectedAt != null &&
+                page.GooglePageFetchState is null or "SUCCESSFUL" &&
+                (evidence.ObservedAt == null || (run.CrawledAt > observation.At
+                    ? page.InspectedAt > evidence.ObservedAt : page.InspectedAt < evidence.ObservedAt));
+            if (observation.Representation != null && observation.Representation != Representation(subject))
+                return false;
+            return check switch
+            {
+                "not-fetched" or "robots-blocked-but-linked" => true,
+                "redirect-chain" or "redirect-loop" => page.Redirects.Count == 0 && page.FinalUrl == subject ||
+                    page.Redirects is [var hop] && hop.From == subject && hop.To != subject && hop.To == page.FinalUrl,
+                "missing-title" => indexed && !string.IsNullOrWhiteSpace(page.Title),
+                "missing-h1" => indexed && !string.IsNullOrWhiteSpace(page.H1),
+                "missing-meta-description" => indexed && !string.IsNullOrWhiteSpace(page.MetaDescription),
+                "missing-structured-data" => indexed && observation.Evidence.All(e =>
+                    e.Value.StartsWith("Missing ", StringComparison.Ordinal) &&
+                    e.Value[8..].Split(", ").All(type => type.Length > 0 &&
+                        page.JsonLdTypes.Split(',', StringSplitOptions.TrimEntries).Contains(type, StringComparer.OrdinalIgnoreCase))),
+                "canonical-points-elsewhere" => page.Canonical == subject,
+                "noindex-with-inbound-links" => indexed && page.Document != null
+                    && !Crawling.PageExtractor.HasDirective(page.MetaRobots, "noindex")
+                    && !Crawling.PageExtractor.HasDirective(page.XRobotsTag, "noindex"),
+                "orphan-page" => run.Links.Any(l => l.To == subject && !l.External && !l.Nofollow && Fetched(l.From, out _)),
+                "rendered-only-content" or "rendered-only-links" =>
+                    page.Document is { Raw.SampleLimitReached: false, Rendered.SampleLimitReached: false,
+                        TokenComparisonPartial: not true } && (check == "rendered-only-links"
+                        ? page.RenderedOnlyLinks == 0 : page.RawWordCount > 0 && page.WordCount > 0 &&
+                            page.WordCount <= page.RawWordCount + 50 && page.WordCount <= page.RawWordCount * 1.5),
+                "duplicate-h1" or "duplicate-title" => comparable && indexed && observation.Members.Length >= 2 &&
+                    observation.Members.All(url => Fetched(url, out var peer) && peer.Indexable && Field(peer).Length > 0)
+                    && pages.Values.Count(p => p.Indexable && Field(p).Equals(Field(page), StringComparison.OrdinalIgnoreCase)) == 1,
+                "near-duplicate" => source != null && Fetched(source, out var other) &&
+                    Fingerprint(page, out var a) && Fingerprint(other, out var b) && Analysis.SimHash.Distance(a, b) > 3,
+                "gsc-page-not-crawled" => run.GscImported && page.HasSearchPerformanceRow == true,
+                "indexable-not-indexed" => indexed && inspection && page.IndexVerdict == "PASS" &&
+                    !page.CoverageState.Contains("not indexed", StringComparison.OrdinalIgnoreCase) &&
+                    !page.CoverageState.Contains("excluded", StringComparison.OrdinalIgnoreCase),
+                "google-canonical-mismatch" => inspection && page.GoogleCanonical ==
+                    (page.Canonical.Length == 0 ? page.Url : page.Canonical),
+                "high-pagerank-low-impressions" => comparable && run.Limits != null && run.GscImported && indexed &&
+                    page.HasSearchPerformanceRow == true && page.Impressions > 0 &&
+                    Indexable.SequenceEqual(observation.Members) && Indexable.All(url => Fetched(url, out _)),
+                _ => false
+            };
+
+            string Field(SnapshotPage p) => (check == "duplicate-title" ? p.Title : p.H1).Trim();
+
+            static bool Fingerprint(SnapshotPage p, out ulong hash) =>
+                ulong.TryParse(p.SimHash, System.Globalization.NumberStyles.HexNumber, null, out hash) && p.WordCount >= 50;
+        }
+    }
+}

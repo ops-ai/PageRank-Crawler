@@ -11,7 +11,8 @@ public static class ExcelReport
 
     public static void Write(RunSnapshot snapshot, string path) => WriteCopies(snapshot, [path]);
 
-    internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths, NeighborhoodInputs? inputs = null)
+    internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths, NeighborhoodInputs? inputs = null,
+        IReadOnlyList<HistoryRow>? history = null)
     {
         if (paths.Count is < 1 or > 2)
             throw new ArgumentException("Specify one or two report paths.", nameof(paths));
@@ -21,7 +22,7 @@ public static class ExcelReport
             Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.xlsx")).ToArray();
         try
         {
-            Render(snapshot, staged[0], inputs ?? new());
+            Render(snapshot, staged[0], inputs ?? new(), history);
             using (var check = new ExcelPackage(new FileInfo(staged[0])))
             {
                 var sheets = check.Workbook.Worksheets;
@@ -70,7 +71,7 @@ public static class ExcelReport
         if (existing) File.Delete(backup);
     }
 
-    private static void Render(RunSnapshot snapshot, string path, NeighborhoodInputs inputs)
+    private static void Render(RunSnapshot snapshot, string path, NeighborhoodInputs inputs, IReadOnlyList<HistoryRow>? history)
     {
         EnsureLicense();
         using var stream = new FileStream(path, FileMode.CreateNew);
@@ -83,6 +84,7 @@ public static class ExcelReport
         var sites = StoreCoverage.Build(snapshot, inputs);
         NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites));
         StoreCoverage.Write(package, sites);
+        HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []));
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
         var issues = snapshot.Issues.Select(issue =>
