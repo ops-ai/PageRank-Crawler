@@ -40,7 +40,7 @@ internal static class NeighborhoodSheets
             ("Destination URL", 49), ("Link evidence or hold", 48), ("Store ID", 40), ("Area ID", 29),
             ("Store source", 85), ("Observed at", 32)));
         int areaKey = 0;
-        foreach (var plan in plans.OrderBy(p => Priority(p.Intent)))
+        foreach (var plan in plans.OrderBy(p => Priority(p.Intent)).ThenBy(p => p.Decision == "Defer"))
         {
             areaKey++;
             var (summary, row) = summaries.Next();

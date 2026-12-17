@@ -328,6 +328,16 @@ public sealed class NeighborhoodPlannerTests
         Assert.Equal("Defer", Plan(run, Local).Decision);
     }
 
+    [Theory]
+    [InlineData("Locations: Books - Columbus")]
+    [InlineData("Branches | Books — Columbus")]
+    public void Recognizes_standalone_directory_labels_in_branded_market_titles(string title)
+    {
+        var run = Crawl();
+        run.Pages[0].Title = title;
+        Assert.Equal(Parent, Plan(run, null).ParentUrl);
+    }
+
     [Fact]
     public void Directory_exclusion_is_not_a_store_and_title_coverage_does_not_require_a_captured_address()
     {

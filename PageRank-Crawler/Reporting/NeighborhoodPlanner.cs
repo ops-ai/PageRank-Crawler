@@ -54,7 +54,8 @@ internal static class NeighborhoodPlanner
     // A generic mention in a sentence (e.g. a closure announcement) is not directory evidence.
     private static bool DirectoryHeading(SnapshotPage page) =>
         new[] { page.Title, page.H1 }.SelectMany(text => text.Split('|', '–', '—', ':'))
-            .Select(Words).Any(text => text.EndsWith(" locations", StringComparison.Ordinal)
+            .Select(Words).Any(text => text is "locations" or "stores" or "branches" or "offices" or "clinics" or "directory"
+                || text.EndsWith(" locations", StringComparison.Ordinal)
                 || text.EndsWith(" stores", StringComparison.Ordinal) || Contains(text, "store locator")
                 || Contains(text, "locations in") || Contains(text, "stores in"));
 
