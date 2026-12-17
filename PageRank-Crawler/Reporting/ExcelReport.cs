@@ -24,8 +24,13 @@ public static class ExcelReport
             Render(snapshot, staged[0]);
             using (var check = new ExcelPackage(new FileInfo(staged[0])))
             {
-                if (check.Workbook.Worksheets.Count == 0)
-                    throw new InvalidDataException("Rendered workbook has no worksheets.");
+                var sheets = check.Workbook.Worksheets;
+                var summary = sheets[WorkbookNavigation.Summary]
+                    ?? throw new InvalidDataException("Rendered workbook has no crawl summary.");
+                var expected = sheets.Where(s => s != summary).Select(s => $"'{s.Name.Replace("'", "''")}'!A1");
+                var contents = summary.Cells.Select(c => c.Hyperlink).OfType<ExcelHyperLink>();
+                if (!contents.Select(link => link.ReferenceAddress).SequenceEqual(expected))
+                    throw new InvalidDataException("Crawl Summary contents do not match the rendered worksheets.");
             }
 
             if (paths.Count == 1)
@@ -72,111 +77,85 @@ public static class ExcelReport
         using var package = new ExcelPackage(stream);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
-        ActionSheets.Write(package, FindingPriority.Rank(snapshot, FindingBuilder.Build(snapshot)));
+        var findings = FindingBuilder.Build(snapshot);
+        ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings));
         var summary = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
-        if (snapshot.Visibility is { } visibility)
+        var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
+            .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
+        var issues = snapshot.Issues.Select(issue =>
         {
-            var counts = visibility.Findings.ToLookup(f => f.Check);
-            Add(package, "Visibility Checks", Visibility.VisibilityReport.Catalog.Select(c => new
+            var finding = decisions.GetValueOrDefault(issue);
+            if (finding == null && (issue.Code != "high-pagerank-low-impressions" ||
+                pages.GetValueOrDefault(issue.Url)?.HasSearchPerformanceRow == true))
+                throw new InvalidDataException($"No decision for source issue {issue.Code}.");
+            return new
             {
-                c.Id, c.Name, c.Surface, c.Baseline, c.PriorEvidence,
-                Results = counts[c.Id].Count(), c.Citation, c.Limit
-            }));
-            Add(package, "Visibility Findings", visibility.Findings.Take(50000));
-        }
-        if (snapshot.OptionalImports is { } imports)
-        {
-            Add(package, "Phase 3 Fields", Imports.ImportReport.Fields(imports));
-            if (imports.CruxFile != null)
-            {
-                Add(package, "CrUX Observations", imports.Crux.Take(10000));
-                if (imports.Crux.Count > 0)
-                {
-                    var sheet = package.Workbook.Worksheets["CrUX Observations"];
-                    sheet.Cells[2, 5, sheet.Dimension.End.Row, 6].Style.Numberformat.Format = "yyyy-mm-dd";
-                    sheet.Column(5).Width = sheet.Column(6).Width = 14;
-                }
-            }
-            if (imports.RdapFile != null)
-                Add(package, "Registry Events", imports.Registrations.Select(r => new
-                {
-                    r.Domain, r.RegistryUrl, RetrievedAt = r.RetrievedAt.ToString("O"), r.EventAction,
-                    EventDate = r.EventDate?.ToString("O"), r.RegistryAgeDays, r.LastCreationDaysSince1995, r.Coverage
-                }));
-            if (imports.MerchantFile != null) Add(package, "Merchant Offers", imports.Offers.Take(10000));
-        }
-        if (snapshot.PhaseTwoVersion != null)
-        {
-            Add(package, "Phase 2 Fields", Evidence.PhaseTwoReport.Fields(snapshot));
-            Add(package, "Phase 2 Samples", Evidence.PhaseTwoReport.Samples(snapshot));
-            var fields = package.Workbook.Worksheets["Phase 2 Fields"];
-            fields.View.FreezePanes(2, 2);
-            fields.Column(6).Width = 70;
-            fields.Column(6).Style.WrapText = true;
-            fields.Column(7).Width = 55;
-            fields.Column(7).Style.WrapText = true;
-        }
+                issue.Code, issue.Url, issue.Detail, issue.Priority, ID = finding?.Id,
+                Decision = finding == null ? "Coverage only (unmeasured performance)"
+                    : finding.List == WorkList.Fix ? WorkbookNavigation.Fix : WorkbookNavigation.Review
+            };
+        }).ToList();
+        Add(package, "Issue Detail", issues, "No source issues were recorded.");
+        Add(package, "Page Stats", snapshot.Pages.Select(PageStatRow.From));
         if (snapshot.EvidenceVersion != null)
         {
-            Add(package, "Mapping Index", MappingCatalog.Rows);
-            var index = package.Workbook.Worksheets["Mapping Index"];
-            index.View.FreezePanes(2, 2);
-            var widths = new double[] { 60, 13, 44, 58, 65, 50, 32, 25, 32 };
-            for (var column = 0; column < widths.Length; column++)
-            {
-                index.Column(column + 1).Width = widths[column];
-                index.Column(column + 1).Style.WrapText = true;
-            }
             Add(package, "Crawl Evidence", snapshot.Pages.Where(p => p.Diagnostics != null).Select(p => new
             {
                 p.Url, p.Diagnostics!.Template, p.Diagnostics.Representation, p.Diagnostics.RegistrableDomain,
                 FetchStatus = p.Http?.Status, BodyBytes = p.Http?.DecodedBytesRead, BodyTruncated = p.Http?.BodyTruncated,
                 AddedTokens = p.Document?.NewRenderedTokens, SampleLimitReached = SiteDiagnostics.Effective(p.Document)?.SampleLimitReached,
-                Findings = string.Join(", ", p.Diagnostics.Findings)
+                Findings = string.Join(", ", p.Diagnostics.Findings),
+                RawSampleCapped = p.Document?.Raw?.SampleLimitReached,
+                RenderedSampleCapped = p.Document?.Rendered?.SampleLimitReached,
+                TokenComparisonPartial = p.Document?.TokenComparisonPartial, BrowserResponsesCapped = p.Document?.BrowserResponsesCapped
             }));
-            Add(package, "Template Findings", snapshot.Pages.Where(p => p.Diagnostics != null)
+            Add(package, "Content", snapshot.Pages.Where(p => p.Diagnostics != null)
                 .SelectMany(p => p.Diagnostics!.Findings.Select(f => (p.Url, p.Diagnostics.Template, Finding:f)))
                 .GroupBy(r => (r.Template, r.Finding)).Select(g => new {
                     g.Key.Template, g.Key.Finding, UrlCount = g.Count(), ExampleUrl = g.First().Url,
                     SuggestedEdit = g.Key.Finding.Contains("title") ? "Review the page title and its template." : "Review the meta description and its template."
                 }));
         }
-        Add(package, "Issues", snapshot.Issues.Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
-        Add(package, "Page Stats", snapshot.Pages.Select(PageStatRow.From));
-        Add(package, "Inbound Links", CountLinks(snapshot.Links.Where(link => !link.External), link => link.To, pages));
-        Add(package, "Outbound Links", CountLinks(snapshot.Links, link => link.From, pages));
-        Add(package, "Keywords Used", Rollup(snapshot.KeywordHits, hit => hit.Score));
-        Add(package, "Keyword Targeting", Targeting(snapshot));
-        Add(package, "Keywords in links", Rollup(snapshot.KeywordHits, hit => hit.AnchorHits));
-        Add(package, "Keywords in headings", Rollup(snapshot.KeywordHits, hit => hit.H1Hits + hit.HeadingHits));
-        Add(package, "Keywords in meta tags", Rollup(snapshot.KeywordHits, hit => hit.TitleHits + hit.MetaHits));
-        Add(package, "Keywords in img alt", Rollup(snapshot.KeywordHits, hit => hit.ImgAltHits));
-        Add(package, "Keywords in content", Rollup(snapshot.KeywordHits, hit => hit.BodyCount));
         Add(package, "Raw vs Rendered", snapshot.Pages.Where(page => page.TitleDiffers || page.CanonicalDiffers || page.MetaRobotsDiffers || page.RenderedOnlyLinks > 0 || page.WordCount != page.RawWordCount).Select(RawRenderedRow.From));
         Add(package, "Robots Blocked", snapshot.Pages.Where(page => !page.RobotsAllowed).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.InSitemap ? "In sitemap" : "Discovered from a link" }));
-        Add(package, "Redirects and Canonicals", RedirectRows(snapshot));
-        Add(package, "Orphans", snapshot.Pages.Where(page => page.InSitemap && page.InboundLinks == 0 && !page.Url.Equals(snapshot.StartUrl, StringComparison.Ordinal)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.IndexableReason }));
+        Add(package, "Redirects & Canonicals", RedirectRows(snapshot));
+        Add(package, "Orphan Pages", snapshot.Pages.Where(page => page.InSitemap && page.InboundLinks == 0 && !page.Url.Equals(snapshot.StartUrl, StringComparison.Ordinal)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.IndexableReason }));
         Add(package, "Crawl Traps", snapshot.Patterns.Where(pattern => pattern.Discovered > 1).Select(pattern => new PatternRow { Pattern = pattern.Pattern, Discovered = pattern.Discovered, Crawled = pattern.Crawled }));
         Add(package, "Near Duplicates", snapshot.Duplicates.Select(duplicate => new DuplicateRow { Url = duplicate.Url, OtherUrl = duplicate.OtherUrl, Distance = duplicate.Distance, Title = duplicate.Title }));
         Add(package, "Structured Data", snapshot.Pages.Where(page => page.JsonLdTypes.Length > 0 || snapshot.Issues.Any(issue => issue.Code == "missing-structured-data" && issue.Url == page.Url)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.JsonLdTypes.Length == 0 ? "Missing expected type" : page.JsonLdTypes }));
-        Add(package, "Link Suggestions", snapshot.Suggestions.Select(suggestion => new SuggestionRow { FromUrl = suggestion.FromUrl, ToUrl = suggestion.ToUrl, Keyword = suggestion.Keyword, Reason = suggestion.Reason }));
+        var inbound = CountLinks(snapshot.Links.Where(l => !l.External), l => l.To, pages, "Inbound");
+        var outbound = CountLinks(snapshot.Links, l => l.From, pages, "Outbound (includes external)");
+        Add(package, "Internal Links", inbound.Concat(outbound));
+        Add(package, "Link Detail", snapshot.Links, "No source or target links were saved.");
+        if (snapshot.Suggestions.Count > 0)
+            Add(package, "Link Suggestions", snapshot.Suggestions);
+
+        const string noKeywords = "No keyword rows saved. Check the keyword input and crawl coverage.";
+        Add(package, "Keyword Coverage", KeywordCoverage(snapshot.KeywordHits),
+            snapshot.KeywordHits.Count == 0 ? noKeywords : "No positive keyword matches in saved rows.");
+        Add(package, "Keyword Targeting", Targeting(snapshot), noKeywords);
 
         if (snapshot.GscImported)
         {
-            Add(package, "GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(10000));
-            Add(package, "Query Coverage Sample", snapshot.QueryCoverage.Take(10000).Select(q => new
+            Add(package, "GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(ReferenceSheets.SampleLimit));
+            Add(package, "Query Coverage Sample", snapshot.QueryCoverage.Take(ReferenceSheets.SampleLimit).Select(q => new
             {
                 q.Page, q.Query, q.Impressions, q.DistinctQueryTerms, q.TitleFraction, q.DescriptionFraction, q.CombinedFraction,
                 TitleTerms = string.Join(" ", q.MatchedTitleTerms), DescriptionTerms = string.Join(" ", q.MatchedDescriptionTerms),
                 UrlTerms = string.Join(" ", q.MatchedUrlTerms), q.KeywordMatcherTitleMatch
             }));
             Add(package, "Title Match", snapshot.TitleMatch);
-            Add(package, "GSC Pages", snapshot.Pages.Where(page => page.Impressions > 0 || page.Clicks > 0 || page.CoverageState.Length > 0).Select(GscPageRow.From));
+            Add(package, "GSC Pages", snapshot.Pages.Where(page => HasPerformance(page) ||
+                page.CoverageState.Length > 0 || page.IndexVerdict.Length > 0 || page.GoogleCanonical.Length > 0 ||
+                page.LastCrawlTime.Length > 0 || page.InspectedAt != null).Select(GscPageRow.From));
             Add(package, "GSC Queries", snapshot.Queries.Select(query => new GscQuerySheetRow { Query = query.Query, Page = query.Page, Clicks = query.Clicks, Impressions = query.Impressions, Ctr = query.Ctr, Position = query.Position }));
-            Add(package, "Opportunities", snapshot.Issues.Where(issue => issue.Code is "high-pagerank-low-impressions" or "striking-distance" or "indexable-not-indexed" or "google-canonical-mismatch" or "query-missing-from-keywords" or "gsc-page-not-crawled").Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
+            Add(package, "Opportunities", issues.Where(issue => issue.Code is "high-pagerank-low-impressions"
+                or "striking-distance" or "indexable-not-indexed" or "google-canonical-mismatch"
+                or "query-missing-from-keywords" or "gsc-page-not-crawled"));
         }
 
-        AddSummary(package, summary, snapshot);
+        ReferenceSheets.Write(package, snapshot);
+        AddSummary(package, summary, snapshot, issues.Count(i => i.ID == null));
         package.Save();
     }
 
@@ -210,7 +189,7 @@ public static class ExcelReport
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
     }
 
-    private static void AddSummary(ExcelPackage package, ExcelWorksheet sheet, RunSnapshot snapshot)
+    private static void AddSummary(ExcelPackage package, ExcelWorksheet sheet, RunSnapshot snapshot, int unmeasured)
     {
         sheet.TabColor = WorkbookNavigation.Navy;
         sheet.View.ShowGridLines = false;
@@ -241,6 +220,8 @@ public static class ExcelReport
         void Line(string label, object value)
         {
             sheet.Cells[row, 1, row, 2].Style.WrapText = true;
+            if (label.Length > 35 || value is string text && text.Length > 30)
+                sheet.Row(row).Height = 48;
             sheet.Cells[row, 1].Value = label;
             sheet.Cells[row, 2].Value = value;
             sheet.Cells[row, 2].Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Left;
@@ -266,11 +247,22 @@ public static class ExcelReport
             Line("Pages with a capped document sample", crawled.Count(p => SiteDiagnostics.Effective(p.Document)?.SampleLimitReached == true));
             if (snapshot.Limits is { } limits)
                 Line("Configured crawl limits", $"{limits.MaxPages} URLs, depth {limits.MaxDepth}, {limits.MaxPerPattern} per URL pattern, {limits.PerDocumentSample} per DOM collection");
-            Note("Mapping Index gives the snapshot path for each field. Missing observations are unavailable.");
+            Note("Field Reference lists snapshot paths and units. Missing observations are unavailable.");
+            Line("Incomplete response bodies", crawled.Count(p => p.Http?.BodyTruncated == true));
+            Line("Incomplete token comparisons", crawled.Count(p => p.Document?.TokenComparisonPartial == true));
         }
+        if (snapshot.PhaseTwoVersion != null)
+        {
+            Line("Measurement catalog", snapshot.PhaseTwoVersion);
+            Note("Measurement Samples shows up to 12 values per metric. Field Reference counts all retained observations, including repeated raw and rendered captures.");
+        }
+        if (snapshot.Visibility != null)
+            Line("Visibility observations", snapshot.Visibility.Findings.Count);
+        else Note("Visibility check coverage is unavailable for this snapshot.");
+        if (snapshot.OptionalImports == null) Note("Optional import coverage is unavailable for this snapshot.");
         if (snapshot.GscImported)
             Line("Breakdown / query coverage rows (first 10,000 of each in workbook)", $"{snapshot.SearchBreakdowns.Count} / {snapshot.QueryCoverage.Count}");
-        Line("Crawled", snapshot.CrawledAt.ToString("yyyy-MM-dd HH:mm"));
+        Line("Crawled", snapshot.CrawledAt == default ? "Unknown" : snapshot.CrawledAt.ToString("O"));
         Line("Start URL", snapshot.StartUrl);
         Line("URLs fetched", fetched.Count);
         Line("Returned a page (200)", fetched.Count(page => page.StatusCode == 200));
@@ -294,19 +286,22 @@ public static class ExcelReport
         {
             if (gsc != null)
             {
-                Line("Source", gsc.Source);
+                Line("Source", gsc.Source.Length > 0 ? gsc.Source : "Unknown");
                 if (gsc.StartDate.Length > 0)
                     Line("Period", $"{gsc.StartDate} to {gsc.EndDate}");
-                if (gsc.PropertyTotalsObserved == true || gsc.Impressions > 0)
+                if (gsc.PropertyTotalsObserved == true || gsc.Impressions > 0 || gsc.Clicks > 0)
                 {
                     Line("Clicks, whole property", gsc.Clicks);
                     Line("Impressions, whole property", gsc.Impressions);
                 }
             }
 
+            else Note("The saved import lacks source and period details.");
             var joined = snapshot.Pages.Where(page => page.Impressions > 0 || page.Clicks > 0).ToList();
             Line($"URLs on {snapshot.Host} with impressions", joined.Count);
-            Line("Clicks on those URLs", joined.Sum(page => page.Clicks));
+            Line("Clicks on those URLs", ClickTotal(joined));
+            Line("Verified page performance rows", snapshot.Pages.Count(p => p.HasSearchPerformanceRow == true));
+            Note("Blank performance cells are unmeasured. A recorded zero requires a verified performance row. Legacy nonzero values retain their original scope.");
             Line("Query rows", snapshot.Queries.Count);
             var unreached = snapshot.Pages.Where(page => page.GscOnly).ToList();
             if (unreached.Count > 0)
@@ -314,7 +309,7 @@ public static class ExcelReport
                 var gone = unreached.Where(page => page.StatusCode >= 400).ToList();
                 Line("URLs Google shows that the crawl did not reach", unreached.Count);
                 Line("Of those, now returning an error", gone.Count);
-                Line("Clicks on the URLs returning an error", gone.Sum(page => page.Clicks));
+                Line("Clicks on the URLs returning an error", ClickTotal(gone));
             }
 
             if (gsc != null)
@@ -332,7 +327,8 @@ public static class ExcelReport
 
         row++;
         Heading("Issues by type");
-        Note("The Issues sheet lists every row, ordered by internal link weight and impressions. Opportunities repeats the Search Console rows on their own.");
+        Line("Original issue rows", snapshot.Issues.Count);
+        Note("Issue Detail preserves original codes, URLs, details and priority. Match the ID to the work lists. Coverage-only rows are excluded from decision counts.");
         var header = row;
         sheet.Cells[row, 1].Value = "Issue";
         sheet.Cells[row, 2].Value = "Rows";
@@ -345,8 +341,17 @@ public static class ExcelReport
             sheet.Cells[row, 1].Value = group.Key;
             sheet.Cells[row, 2].Value = group.Count();
             sheet.Cells[row, 2].Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Left;
-            sheet.Cells[row, 3].Value = IssueGuide.Meaning(group.Key);
-            sheet.Cells[row, 4].Value = IssueGuide.Action(group.Key);
+            if (group.Key == "high-pagerank-low-impressions" && unmeasured > 0)
+            {
+                sheet.Cells[row, 3].Value = $"{unmeasured} rows have unmeasured performance. Low impressions are unverified for those pages.";
+                sheet.Cells[row, 4].Value = "Check Search Console coverage first. Review only verified rows in Needs Review.";
+            }
+            else
+            {
+                sheet.Cells[row, 3].Value = IssueGuide.Meaning(group.Key);
+                sheet.Cells[row, 4].Value = IssueGuide.Action(group.Key);
+            }
+            sheet.Cells[row, 1, row, 4].Style.WrapText = true;
             row++;
         }
 
@@ -356,45 +361,68 @@ public static class ExcelReport
         sheet.Cells[1, 1, row, 4].Style.VerticalAlignment = OfficeOpenXml.Style.ExcelVerticalAlignment.Top;
     }
 
-    private static void Add<T>(ExcelPackage package, string name, IEnumerable<T> rows)
+    internal static void Add<T>(ExcelPackage package, string name, IEnumerable<T> rows,
+        string empty = "No matching rows recorded in this snapshot.")
     {
         var sheet = package.Workbook.Worksheets.Add(name);
+        sheet.TabColor = name switch
+        {
+            "Data Sources" or "Field Reference" or "Measurement Samples" => System.Drawing.Color.DimGray,
+            "Internal Links" or "Link Detail" or "Link Suggestions" => WorkbookNavigation.Teal,
+            "Content" or "Raw vs Rendered" or "Keyword Coverage" or "Keyword Targeting" => WorkbookNavigation.Amber,
+            _ => WorkbookNavigation.Navy
+        };
+        sheet.View.ShowGridLines = false;
         var list = rows.ToList();
         if (list.Count == 0)
         {
-            sheet.Cells["A1"].Value = "None";
+            sheet.Cells["A1"].Value = empty;
+            sheet.Column(1).Width = 75;
+            sheet.Cells["A1"].Style.WrapText = true;
+            sheet.Row(1).Height = 36;
             return;
         }
 
         sheet.Cells["A1"].LoadFromCollection(list, true, TableStyles.Medium4);
+        sheet.View.FreezePanes(2, 2);
         try
         {
-            sheet.Cells[sheet.Dimension.Address].AutoFitColumns();
+            sheet.Cells[1, 1, Math.Min(list.Count + 1, 150), sheet.Dimension.End.Column].AutoFitColumns(14, 65);
         }
         catch (Exception)
         {
             // AutoFit needs libgdiplus on macOS.
+            sheet.DefaultColWidth = 32;
         }
+        sheet.Cells[sheet.Dimension.Address].Style.WrapText = true;
     }
 
-    private static IEnumerable<LinkCountRow> CountLinks(IEnumerable<SnapshotLink> links, Func<SnapshotLink, string> key, Dictionary<string, SnapshotPage> pages)
+    private static IEnumerable<LinkCountRow> CountLinks(IEnumerable<SnapshotLink> links, Func<SnapshotLink, string> key, Dictionary<string, SnapshotPage> pages, string direction)
     {
         return links.GroupBy(key, StringComparer.Ordinal)
             .Select(group => new LinkCountRow
             {
-                Url = group.Key,
+                Direction = direction, Url = group.Key,
                 Links = group.Count(),
                 PageRank = pages.TryGetValue(group.Key, out var page) ? page.PageRank : 0
             })
             .OrderByDescending(row => row.Links);
     }
 
-    private static IEnumerable<KeywordRollup> Rollup(IEnumerable<KeywordHit> hits, Func<KeywordHit, int> value)
+    private static IEnumerable<KeywordRollup> KeywordCoverage(List<KeywordHit> hits) =>
+        Rollup(hits, "Weighted score", h => h.Score)
+            .Concat(Rollup(hits, "Links", h => h.AnchorHits))
+            .Concat(Rollup(hits, "Headings", h => h.H1Hits + h.HeadingHits))
+            .Concat(Rollup(hits, "Meta tags", h => h.TitleHits + h.MetaHits))
+            .Concat(Rollup(hits, "Image alt", h => h.ImgAltHits))
+            .Concat(Rollup(hits, "Content", h => h.BodyCount));
+
+    private static IEnumerable<KeywordRollup> Rollup(IEnumerable<KeywordHit> hits, string placement, Func<KeywordHit, int> value)
     {
         return hits.Select(hit => (hit.Keyword, Value: value(hit)))
             .Where(hit => hit.Value > 0)
             .GroupBy(hit => hit.Keyword, StringComparer.Ordinal)
-            .Select(group => new KeywordRollup { Keyword = group.Key, Score = group.Sum(hit => hit.Value), Pages = group.Count() })
+            .Select(group => new KeywordRollup { Placement = placement, Keyword = group.Key, Score = group.Sum(hit => hit.Value), Pages = group.Count() })
             .OrderByDescending(row => row.Score);
     }
 
@@ -444,6 +472,7 @@ public static class ExcelReport
 
     private sealed class LinkCountRow
     {
+        public string Direction { get; set; } = "";
         public string Url { get; set; } = "";
         public int Links { get; set; }
         public double PageRank { get; set; }
@@ -451,6 +480,7 @@ public static class ExcelReport
 
     private sealed class KeywordRollup
     {
+        public string Placement { get; set; } = "";
         public string Keyword { get; set; } = "";
         public int Score { get; set; }
         public int Pages { get; set; }
@@ -491,14 +521,6 @@ public static class ExcelReport
         public string Title { get; set; } = "";
     }
 
-    private sealed class SuggestionRow
-    {
-        public string FromUrl { get; set; } = "";
-        public string ToUrl { get; set; } = "";
-        public string Keyword { get; set; } = "";
-        public string Reason { get; set; } = "";
-    }
-
     private sealed class RedirectRow
     {
         public string Kind { get; set; } = "";
@@ -506,6 +528,20 @@ public static class ExcelReport
         public string To { get; set; } = "";
         public int StatusCode { get; set; }
     }
+
+    private static object ClickTotal(List<SnapshotPage> pages) =>
+        pages.Count > 0 && pages.All(p => PerformanceValue(p, p.Clicks).HasValue)
+            ? pages.Sum(p => p.Clicks) : "Unavailable";
+
+    private static double? PerformanceValue(SnapshotPage page, double value) =>
+        page.HasSearchPerformanceRow == true || value != 0 ? value : null;
+
+    private static bool HasPerformance(SnapshotPage page) =>
+        page.HasSearchPerformanceRow == true || page.Impressions > 0 || page.Clicks > 0 ||
+        page.Ctr > 0 || page.AvgPosition > 0;
+
+    private static string PerformanceStatus(SnapshotPage page) => page.HasSearchPerformanceRow == true
+        ? "observed" : HasPerformance(page) ? "legacy values (unverified)" : "unmeasured";
 
     private sealed class PageStatRow
     {
@@ -533,10 +569,11 @@ public static class ExcelReport
         public int RawWordCount { get; set; }
         public int RenderedOnlyLinks { get; set; }
         public string JsonLdTypes { get; set; } = "";
-        public double Impressions { get; set; }
-        public double Clicks { get; set; }
-        public double Ctr { get; set; }
-        public double AvgPosition { get; set; }
+        public double? Impressions { get; set; }
+        public double? Clicks { get; set; }
+        public double? Ctr { get; set; }
+        public double? AvgPosition { get; set; }
+        public string Performance { get; set; } = "";
         public string CoverageState { get; set; } = "";
         public string IndexVerdict { get; set; } = "";
         public string GoogleCanonical { get; set; } = "";
@@ -568,10 +605,11 @@ public static class ExcelReport
             RawWordCount = page.RawWordCount,
             RenderedOnlyLinks = page.RenderedOnlyLinks,
             JsonLdTypes = page.JsonLdTypes,
-            Impressions = page.Impressions,
-            Clicks = page.Clicks,
-            Ctr = page.Ctr,
-            AvgPosition = page.AvgPosition,
+            Impressions = PerformanceValue(page, page.Impressions),
+            Clicks = PerformanceValue(page, page.Clicks),
+            Ctr = PerformanceValue(page, page.Ctr),
+            AvgPosition = PerformanceValue(page, page.AvgPosition),
+            Performance = PerformanceStatus(page),
             CoverageState = page.CoverageState,
             IndexVerdict = page.IndexVerdict,
             GoogleCanonical = page.GoogleCanonical,
@@ -618,27 +656,33 @@ public static class ExcelReport
     private sealed class GscPageRow
     {
         public string Url { get; set; } = "";
-        public double Clicks { get; set; }
-        public double Impressions { get; set; }
-        public double Ctr { get; set; }
-        public double AvgPosition { get; set; }
+        public double? Clicks { get; set; }
+        public double? Impressions { get; set; }
+        public double? Ctr { get; set; }
+        public double? AvgPosition { get; set; }
         public double IndexablePageRank { get; set; }
+        public string Performance { get; set; } = "";
         public string CoverageState { get; set; } = "";
         public string IndexVerdict { get; set; } = "";
         public string GoogleCanonical { get; set; } = "";
+        public string? InspectedAt { get; set; }
+        public string? LastObservedImpressionDate { get; set; }
         public string LastCrawlTime { get; set; } = "";
 
         public static GscPageRow From(SnapshotPage page) => new()
         {
             Url = page.Url,
-            Clicks = page.Clicks,
-            Impressions = page.Impressions,
-            Ctr = page.Ctr,
-            AvgPosition = page.AvgPosition,
+            Clicks = PerformanceValue(page, page.Clicks),
+            Impressions = PerformanceValue(page, page.Impressions),
+            Ctr = PerformanceValue(page, page.Ctr),
+            AvgPosition = PerformanceValue(page, page.AvgPosition),
             IndexablePageRank = page.IndexablePageRank,
+            Performance = PerformanceStatus(page),
             CoverageState = page.CoverageState,
             IndexVerdict = page.IndexVerdict,
             GoogleCanonical = page.GoogleCanonical,
+            InspectedAt = page.InspectedAt?.ToString("O"),
+            LastObservedImpressionDate = page.LastObservedImpressionDate,
             LastCrawlTime = page.LastCrawlTime
         };
     }

@@ -56,7 +56,7 @@ The crawler reads `robots.txt` as Googlebot, seeds URLs from any sitemaps listed
 
 Outputs:
 
-- `{host}.xlsx` in the working directory. The first sheet is **Issues**, ordered by PageRank and impressions.
+- `{host}.xlsx` in the working directory. Open **Fix First** for ranked repairs and **Needs Review** for decisions that need confirmation.
 - `runs/{host}/{timestamp}/snapshot.json` and a copy of the workbook. Screenshots of rendered pages go in `screens/` when `TakeScreenshots` is true.
 
 Override settings with `appsettings.local.json` (gitignored) or environment variables such as `PAGERANK_Crawl__MaxPages` and `PAGERANK_Neo4j__Password`.
@@ -117,13 +117,17 @@ It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it th
 
 - Queries come without the page that ranked, so query rows have no URL.
 - There is no URL inspection data, so the "not indexed" and "Google chose another canonical" checks are skipped.
-- A domain property covers every host. Rows for hosts outside the crawl are left out, and the Summary sheet lists them with their clicks.
+- A domain property covers every host. Rows for hosts outside the crawl are left out, and the Crawl Summary sheet lists them with their clicks.
 
 ## How to read the report
 
-**Summary** is the first sheet: page counts, the Search Console period and totals, and each issue type with its row count, what it means and what to do.
+**Fix First** ranks confirmed repairs by impact and distinct affected pages. **Needs Review** groups decisions that need an owner. Follow either list to **Affected Pages** for the evidence and return by ID. Clear filters on the destination if a row is hidden. **Crawl Summary** links to the available sheets in tab order and gives capture limits, page counts, Search Console scope and original issue totals.
 
-**Issues** is the list to work from. Rules added across the crawl:
+**Issue Detail** keeps one row per saved issue with the original code, URL, detail, priority and decision ID when assigned. Several rows can share a decision, and a single repair can affect many pages. **Opportunities** repeats the Search Console subset after import. An unmeasured low-impressions issue stays in the raw tables for coverage only. Page performance cells distinguish verified zeroes from unavailable values (blank) and label legacy nonzero values without a row marker.
+
+**Internal Links** counts graph rows by direction. Inbound excludes external links. Outbound includes them. **Link Detail** retains source, destination, anchor, region and occurrence count for each edge. **Keyword Coverage** combines weighted scores and separate placement totals with the number of matching pages. **Keyword Targeting** shows the best page and competition. Empty inputs are identified on the sheets.
+
+The crawler checks the following conditions.
 
 - Blocked by robots.txt but linked, `noindex` pages that are linked, 4xx/5xx pages that are linked, redirect chains and loops, canonicals that point elsewhere.
 - Titles, descriptions, or links that only appear after JavaScript runs. Missing or duplicate titles, H1s, and descriptions.
@@ -137,7 +141,7 @@ It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it th
 ]
 ```
 
-**Link Suggestions** lists indexable pages that mention a keyword in the body and do not link to the strongest page for that keyword.
+When suggestions are available, **Link Suggestions** lists indexable pages that mention a keyword in the body and do not link to the strongest page for that keyword.
 
 ### How a keyword is matched
 
@@ -205,11 +209,11 @@ Phase 3 adds 11 optional import mappings for CrUX, RDAP and owner merchant data.
 
 Phase 4 adds 18 visibility checks. The [visibility guide](docs/phase-4.md) covers owner evidence, browser comparisons, Search Console joins and interpretation.
 
-Phase 2 adds a 591-field evidence index and samples to the crawl workbook. See the [phase 2 capture guide](docs/phase-2.md) for the baseline audit, opt-in collectors, units and history requirements.
+**Field Reference** combines 389 snapshot definitions with 591 study mappings when both catalogs are present. **Measurement Samples** gives up to 12 examples per metric. **Data Sources** lists 11 optional mappings with input filenames and retained totals when the capture supports imports. Older snapshots omit unsupported sections. See the [phase 2 capture guide](docs/phase-2.md) for the baseline audit, opt-in collectors, units and history requirements.
 
-Run the existing crawl command to produce the **Mapping Index**, **Crawl Evidence** and **Template Findings** sheets. The index covers the 389 phase 1 fields in revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.
+**Crawl Evidence** reports capture limits per URL. **Content** groups template findings with counts and example URLs. **Raw vs Rendered** preserves the changed fields. The original 389 definitions in **Field Reference** cover revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.
 
-In the index, member names use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The normalized crawl graph still has one edge per destination. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.
+The original snapshot paths use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The normalized crawl graph still has one edge per destination. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.
 
 * DOM collections keep up to 256 observations per representation and most sample strings keep up to 1,024 UTF-16 code units. Full graph edges follow the crawler's existing extraction limits. Rendered anchor offsets and lengths count UTF-8 bytes in the concatenation of visible DOM text nodes in tree order. That stream inserts no separators. Sentence offsets use UTF-16 in the whitespace-collapsed visible-text representation. Text samples retain the first 2,048 code units. Sentences, terms and example URL lists are bounded. Raw-only pages have no layout measurements.
 * Raw HTTP observations keep selected headers and actual per-hop status. Body hashes require a complete representation within the 8,000,000-byte capture limit. Parsing reads up to 2,000,000 decoded characters. Encoded, decoded, declared and browser transfer sizes are different quantities. A local source may supply bytes without Content-Length. TLS details from the raw connection belong to its initiating request. Reused connections can lack handshake metadata. Stapled OCSP bytes are unavailable from the configured clients.
