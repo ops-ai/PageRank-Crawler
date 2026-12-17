@@ -98,8 +98,8 @@ public static class ExcelReport
         var destinations = ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings), limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         var sites = StoreCoverage.Build(snapshot, inputs);
-        NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites));
-        StoreCoverage.Write(package, sites);
+        NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites), limit);
+        StoreCoverage.Write(package, sites, limit);
         HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []), destinations, limit);
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
@@ -449,7 +449,7 @@ public static class ExcelReport
         {
             var table = sheet.Tables.FirstOrDefault();
             var header = table?.Address.Start.Row ?? 1;
-            var id = table?.Columns.FirstOrDefault(c => c.Name == "ID");
+            var id = table?.Columns.FirstOrDefault(c => c.Name is "ID" or "Area ID");
             foreach (var cell in sheet.Cells)
             {
                 if (cell.Value is not string text || (text.Length <= 32767 && text.AsSpan().Count('\n') <= 253))
@@ -457,7 +457,16 @@ public static class ExcelReport
                 var key = $"Full text #{++number}";
                 var column = ExcelCellAddress.GetColumnLetter(cell.Start.Column);
                 var field = table == null ? column : sheet.Cells[header, cell.Start.Column].Text;
-                var finding = id == null ? null : sheet.Cells[cell.Start.Row, id.Position + 1].Value;
+                var idCell = id == null ? null : sheet.Cells[cell.Start.Row, id.Position + 1];
+                var finding = idCell?.Value;
+                if (id?.Name == "Area ID" && (idCell!.Hyperlink != null || finding is string areaId &&
+                    (areaId.Length > 32767 || areaId.AsSpan().Count('\n') > 253)))
+                {
+                    var keyCell = sheet.Cells[cell.Start.Row, table!.Address.End.Column];
+                    var areaKey = keyCell.GetValue<int>();
+                    if (sheet.Name.StartsWith("Neighborhood Queries", StringComparison.Ordinal)) areaKey /= 2;
+                    finding = $"Area key {areaKey}";
+                }
                 var part = 0;
                 foreach (var chunk in TextChunks(text))
                 {

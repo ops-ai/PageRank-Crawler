@@ -180,7 +180,9 @@ The first four tabs are **Fix First**, **Needs Review**, **Affected Pages** and 
 
 Neighborhoods combines automatic matches with editor selections. Distances are straight-line miles. The search starts at two miles and expands to the third eligible physical store or five miles, whichever comes first. Check shortfalls, holds, shared destinations, local evidence and demand before creating a page. Unknown demand means there is insufficient search evidence.
 
-Large work lists, supporting tables and history continue on numbered tabs after 1,048,572 data rows. A decision links to the first sheet containing its evidence. Follow **Next evidence** and filter by the same ID on subsequent sheets. Values over 32,767 UTF-16 units or 253 line breaks have a **Full text** key. Follow the link to **Long Text**, filter by key and read **Part** in numeric order across any continuation sheets. Concatenate the Text values without separators to recover the original. Use **Back to value** to return. These chunks do not add observations. Export cannot recover data that was missing or sampled during capture.
+Large work lists, supporting tables and history continue on numbered tabs after 1,048,572 data rows. A decision links to the first sheet containing its evidence. Follow **Next evidence** and filter by the same ID on subsequent sheets. For neighborhoods, the decision links to the first store sheet and the first query sheet for each available scope. Use **Next sheet** or **Previous sheet** and filter by area ID and scope to see the remaining evidence.
+
+Values over 32,767 UTF-16 units or 253 line breaks have a **Full text** key. Follow the link to **Long Text**, filter by key and read **Part** in numeric order across any continuation sheets. Concatenate the Text values without separators to recover the original. Use **Back to value** to return. These chunks do not add observations. Export cannot recover data that was missing or sampled during capture.
 
 ### Offline verification
 

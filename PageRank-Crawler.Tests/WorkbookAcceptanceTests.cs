@@ -129,6 +129,92 @@ public class WorkbookAcceptanceTests
         Assert.Contains("days", fields["pageHistory.hostAgeDays"]);
     }
 
+    [Fact]
+    public void Neighborhood_continuations_preserve_scope_key_and_first_destination()
+    {
+        var run = Run();
+        run.GscImported = true;
+        var areas = new List<NeighborhoodArea>();
+        var padding = new string(' ', 33000);
+        foreach (var name in new[] { "North", "East", "South" })
+        {
+            var url = Site + "/" + name;
+            run.Pages.Add(new() { Url = url, Canonical = url, StatusCode = 200, Indexable = true,
+                Study = [new() { Kind = "locationGeo", Values = new() {
+                    ["latE7"] = (400000000 + areas.Count * 100000).ToString(), ["lngE7"] = "-830000000" } }] });
+            areas.Add(new(name + "*?", "Columbus", "OH", "US", name, 40, -83, "City", new(2026, 1, 1))
+                { Selected = true });
+            for (int i = 0; i < 5; i++)
+                run.Queries.Add(new() { Query = $"car wash {name} Columbus" + (name == "South" && i == 4 ? padding : ""),
+                    Page = i < 3 ? "" : url, Impressions = 1, Ctr = .75 });
+        }
+        using var book = Export(run, 2, inputs: new() { Areas = areas });
+        var sheets = book.Workbook.Worksheets;
+        var plans = Rows(sheets, "Neighborhoods").ToArray();
+        var stores = Rows(sheets, "Nearby Stores").ToArray();
+        var queries = Rows(sheets, "Neighborhood Queries").ToArray();
+        Assert.Equal(3, Rows(sheets, "Store Coverage").Count());
+        Assert.NotNull(sheets["Store Coverage 2"]);
+        Assert.Equal(3, plans.Length);
+        Assert.Equal(9, stores.Length);
+        Assert.Equal(15, queries.Length);
+        foreach (var (name, count) in new[] { ("Neighborhoods", 2), ("Nearby Stores", 5), ("Neighborhood Queries", 8) })
+        {
+            for (int i = 1; i <= count; i++)
+            {
+                var page = sheets[i == 1 ? name : $"{name} {i}"];
+                Assert.InRange(page.Tables[0].Address.End.Row, 5, 6);
+                Assert.True(page.Tables[0].ShowFilter);
+                Assert.Equal(100, page.View.ZoomScale);
+                if (i > 1)
+                {
+                    var previous = i == 2 ? name : $"{name} {i - 1}";
+                    Assert.Contains(page.Cells, c => c.Hyperlink is ExcelHyperLink link &&
+                        link.ReferenceAddress == $"'{previous}'!A1");
+                }
+                if (i < count) Assert.Contains(page.Cells, c => c.Hyperlink is ExcelHyperLink link &&
+                    link.ReferenceAddress == $"'{name} {i + 1}'!A1");
+            }
+        }
+        foreach (var plan in plans)
+        {
+            var key = int.Parse(plan[26]);
+            var destinations = stores.Where(r => r[13] == plan[20]).ToList();
+            Assert.Equal("3", plan[8]);
+            Assert.Equal(3, destinations.Count);
+            Assert.True(plan.LinksTo(3, destinations.First()));
+            Assert.All(destinations, d =>
+            {
+                Assert.True(d.LinksTo(2, plan));
+                Assert.Equal(key, int.Parse(d[16]));
+                Assert.True(d.Sheet.Column(10).Width >= 49);
+            });
+            for (var scope = 0; scope < 2; scope++)
+            {
+                var subset = queries.Where(q => q[10] == plan[20] && q[3] == (scope == 0 ? "Property only" : "Page attributed")).ToList();
+                Assert.Equal(scope == 0 ? 3 : 2, subset.Count);
+                Assert.True(plan.LinksTo(13 + scope, subset.First()));
+                Assert.Contains($"*2+{scope}", plan.Sheet.Cells[plan.Number, 13 + scope].Formula);
+                Assert.All(subset, q =>
+                {
+                    Assert.True(q.LinksTo(2, plan));
+                    Assert.Contains("INT(INDEX(", q.Sheet.Cells[q.Number, 2].Formula);
+                    Assert.Equal(2 * key + scope, int.Parse(q[12]));
+                    Assert.Equal("0.00%", q.Sheet.Cells[q.Number, 8].Style.Numberformat.Format);
+                    Assert.True(q.Sheet.Column(4).Width >= 42);
+                });
+            }
+        }
+        var longQuery = Assert.Single(queries, q => q[4].StartsWith("Full text #"));
+        var parts = Rows(sheets, "Long Text").Where(c => c[1] == longQuery[4]).OrderBy(c => int.Parse(c[5])).ToArray();
+        Assert.Equal(run.Queries[^1].Query, string.Concat(parts.Select(c => c[6])));
+        Assert.All(parts, c =>
+        {
+            Assert.Equal(longQuery[10], c[4]);
+            Assert.Contains($"#'{longQuery.Sheet.Name}'!D", c.Sheet.Cells[c.Number, 7].Formula);
+        });
+    }
+
     private record Row(ExcelWorksheet Sheet, int Number)
     {
         public string this[int column] => Sheet.Cells[Number, column].Text;
@@ -146,13 +232,14 @@ public class WorkbookAcceptanceTests
         }
     }
 
-    private static ExcelPackage Export(RunSnapshot run, int rows = 10000, IReadOnlyList<HistoryRow>? history = null)
+    private static ExcelPackage Export(RunSnapshot run, int rows = 10000, IReadOnlyList<HistoryRow>? history = null,
+        NeighborhoodInputs? inputs = null)
     {
         var folder = Directory.CreateTempSubdirectory();
         try
         {
             var path = Path.Combine(folder.FullName, "report.xlsx");
-            ExcelReport.WriteCopies(run, [path], history: history, dataRowsPerSheet: rows);
+            ExcelReport.WriteCopies(run, [path], inputs, history, dataRowsPerSheet: rows);
             return new ExcelPackage(new MemoryStream(File.ReadAllBytes(path)));
         }
         finally { folder.Delete(true); }

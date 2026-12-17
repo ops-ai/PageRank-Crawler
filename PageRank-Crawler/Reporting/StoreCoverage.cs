@@ -238,13 +238,13 @@ internal static class StoreCoverage
         return null;
     }
 
-    internal static void Write(ExcelPackage package, IReadOnlyList<StoreSite> sites)
+    internal static void Write(ExcelPackage package, IReadOnlyList<StoreSite> sites, int limit = WorkbookNavigation.MaxDataRows)
     {
         if (sites.Count == 0) return;
         ExcelReport.Add(package, "Store Coverage", sites.Select(s => new
         {
             s.Id, s.Brand, s.Eligible, s.Reason, s.Address, s.Url, s.Latitude, s.Longitude,
             ObservedAt = s.ObservedAt?.ToString("O"), s.Source
-        }));
+        }), limit: limit);
     }
 }
