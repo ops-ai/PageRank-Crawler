@@ -28,6 +28,55 @@ public sealed class CityPlannerTests
     private static IReadOnlyList<StoreSite> Sites(RunSnapshot run) => StoreCoverage.Build(run, new(), cities: true);
 
     [Fact]
+    public void Local_terms_and_queries_require_a_distinct_market_and_a_saved_topic()
+    {
+        var run = ReportFixtures.Run();
+        run.Pages.AddRange([Branch("1", "Columbus", "OH", "US"), Branch("2", "Columbus", "GA", "US")]);
+        run.Keywords = ["bicycle repair near me", "rental Columbus Ohio", "library Columbus"];
+        run.GscImported = true;
+        run.Queries = [
+            new() { Query = "rental Columbus OH", Clicks = 1 },
+            new() { Query = "bicycle repair Columbus OH", Impressions = 2, Page = run.Pages[0].Url },
+            new() { Query = "bicycle repair Columbus", Impressions = 100 },
+            new() { Query = "rental Columbus GA", Clicks = 1 },
+            new() { Query = "Columbus GA", Clicks = 1 },
+            new() { Query = "bicycle repair Columbus GA OH", Clicks = 1 }
+        ];
+        var plans = CityPlanner.Build(run, Sites(run));
+        var ohio = Assert.Single(plans, p => p.Market.Region == "OH").Intent;
+        Assert.Equal(["rental Columbus Ohio"], ohio.Targets!);
+        Assert.Equal([run.Queries[0], run.Queries[1]], ohio.Queries);
+        Assert.Equal("High", ohio.Opportunity);
+        var georgia = Assert.Single(plans, p => p.Market.Region == "GA").Intent;
+        Assert.Empty(georgia.Queries!);
+        Assert.Empty(georgia.Targets!);
+        Assert.Equal("Low", georgia.Opportunity);
+        Assert.Equal(["bicycle repair near columbus ga"], georgia.Suggestions!);
+        Assert.Equal("/locations/us/ga/columbus/", georgia.SuggestedUrl);
+    }
+
+    [Fact]
+    public void Substrings_and_distinct_markets_cannot_borrow_another_citys_target()
+    {
+        var run = ReportFixtures.Run();
+        run.Pages.AddRange([Branch("1", "York", "PA", "US"), Branch("2", "New York", "NY", "US")]);
+        run.Keywords = ["book shops near me", "New York NY books", "York New York books"];
+        run.GscImported = true;
+        run.Queries = [
+            new() { Query = "books New York NY", Clicks = 1 },
+            new() { Query = "book shops New York and York", Impressions = 100 },
+            new() { Query = "New York", Impressions = 500 }
+        ];
+        var plans = CityPlanner.Build(run, Sites(run));
+        var ny = Assert.Single(plans, p => p.Market.Region == "NY").Intent;
+        Assert.Equal(["New York NY books"], ny.Targets!);
+        Assert.Equal([run.Queries[0]], ny.Queries);
+        var pa = Assert.Single(plans, p => p.Market.Region == "PA").Intent;
+        Assert.Empty(pa.Targets!);
+        Assert.Empty(pa.Queries!);
+    }
+
+    [Fact]
     public void Uses_only_unambiguous_structured_markets_without_requiring_coordinates()
     {
         var run = ReportFixtures.Run();

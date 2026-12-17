@@ -22,7 +22,7 @@ public sealed class NeighborhoodPlannerTests
         new() { Url = url, Canonical = url, Title = title, StatusCode = 200, Indexable = true };
     private static RunSnapshot Crawl() => new()
     {
-        Host = "stores.example", StartUrl = Root, GscImported = true,
+        Host = "stores.example", StartUrl = Root, GscImported = true, Keywords = ["car wash", "best car wash"],
         Gsc = new() { StartDate = "2026-11-01", EndDate = "2026-11-30", Source = "API" },
         Queries = [new() { Query = "car wash Short North, Columbus OH", Impressions = 6 }],
         Pages = [Page(Parent, "Columbus locations"), .. Stores.Select(s => Page(s.Url, "Car wash"))],
@@ -79,6 +79,139 @@ public sealed class NeighborhoodPlannerTests
     private static NeighborhoodPlan Plan(RunSnapshot run, LocalEvidence? local, NeighborhoodArea? area = null) =>
         Assert.Single(NeighborhoodPlanner.Build(run, new() { Areas = [area ?? North],
             LocalEvidence = local == null ? [] : [local] }, Stores));
+
+    [Fact]
+    public void Configured_selection_limits_distance_and_counts_and_retains_shortfall()
+    {
+        var shortfall = Assert.Single(NeighborhoodPlanner.Build(Crawl(), new()
+            { Areas = [North], RadiusMiles = 0.5, LocationCount = 4 }, Stores)).Selection;
+        Assert.Equal(["1"], shortfall.CandidateIds);
+        Assert.Equal(0.5, shortfall.RadiusMiles);
+        Assert.Equal(1, shortfall.WithinTwo);
+        Assert.Equal(4, shortfall.LocationCount);
+
+        var wide = NeighborhoodPlanner.Select([(Site("1"), 1), (Site("2"), 6), (Site("3"), 7)], 8, 2);
+        Assert.Equal(6, wide.RadiusMiles);
+        Assert.Equal(8, wide.MaxRadiusMiles);
+        Assert.Equal(["1", "2"], wide.CandidateIds);
+    }
+
+    [Fact]
+    public void Saved_targets_are_distinct_from_suggestions_and_observed_demand()
+    {
+        var run = Crawl();
+        run.Keywords = ["book shop near me", "coffee shop Columbus Ohio", "bikes Houston TX",
+            "libraries in Short North, Columbus OH", "LIBRARIES IN SHORT NORTH, COLUMBUS OH"];
+        var target = Plan(run, Local);
+        Assert.Equal("Defer", target.Decision);
+        Assert.Empty(target.Queries);
+        Assert.Equal("Medium", target.Intent.Opportunity);
+        Assert.Equal(["libraries in Short North, Columbus OH"], target.Intent.Targets!);
+        Assert.Contains("book shop near short north columbus oh", target.Intent.Suggestions!);
+        Assert.Contains("coffee shop Columbus Ohio near short north", target.Intent.Suggestions!);
+        Assert.DoesNotContain(target.Intent.Suggestions!, s => s.Contains("Houston"));
+        Assert.Equal("/locations/us/oh/columbus/short-north/", target.Intent.SuggestedUrl);
+
+        run.Queries.AddRange([
+            new() { Query = "book shops near Short North Columbus OH", Impressions = 3 },
+            new() { Query = "library Short North Columbus", Clicks = 1, Page = Parent },
+            new() { Query = "coffee shop Columbus OH", Clicks = 10 },
+            new() { Query = "coffee shop Short North Columbus GA", Clicks = 5 },
+            new() { Query = "book shop Short North Columbus", Clicks = 1, Page = "https://other.test/x" }
+        ]);
+        var measured = Plan(run, Local);
+        Assert.Equal("High", measured.Intent.Opportunity);
+        Assert.Equal([run.Queries[1], run.Queries[2]], measured.Intent.Queries);
+        Assert.Equal("Create", measured.Decision);
+        run.GscImported = false;
+        Assert.Empty(Plan(run, Local).Queries);
+        run.GscImported = true;
+        run.Keywords.Clear();
+        var legacy = Plan(run, Local);
+        Assert.Empty(legacy.Queries);
+        Assert.Equal("Low", legacy.Intent.Opportunity);
+        Assert.Equal("Defer", legacy.Decision);
+    }
+
+    [Fact]
+    public void No_area_credit_for_city_alone_ambiguous_area_or_wrong_region()
+    {
+        var run = Crawl();
+        run.Keywords = ["books near me", "books Short North Columbus GA"];
+        run.Queries = [
+            new() { Query = "books Columbus OH", Clicks = 1 },
+            new() { Query = "books Short North Columbus GA", Clicks = 1 },
+            new() { Query = "books Short North Columbus East", Clicks = 1 }
+        ];
+        var plans = NeighborhoodPlanner.Build(run, new() { Areas = [North,
+            North with { Id = "city", Name = "Columbus" }, North with { Id = "east", Name = "East" }] }, Stores);
+        Assert.All(plans, p =>
+        {
+            Assert.Empty(p.Intent.Targets!);
+            Assert.Empty(p.Queries);
+            Assert.Equal("Low", p.Intent.Opportunity);
+        });
+    }
+
+    [Theory]
+    [InlineData("book shop", "bookshops")]
+    [InlineData("bookshop", "book shops")]
+    [InlineData("library", "libraries")]
+    public void Generic_only_keywords_seed_suggestions_and_match_complete_topics(string keyword, string topic)
+    {
+        var run = Crawl();
+        run.Keywords = [keyword];
+        run.Queries = [
+            new() { Query = $"{topic} Short North Columbus", Impressions = 1 },
+            new() { Query = $"{topic} jobs Short North Columbus", Impressions = 1 }
+        ];
+        var plan = Plan(run, Local);
+        Assert.Equal([run.Queries[0]], plan.Queries);
+        Assert.Equal([$"{keyword} near short north columbus oh"], plan.Intent.Suggestions!);
+        Assert.Equal("Create", plan.Decision);
+    }
+
+    [Fact]
+    public void Whole_address_cities_and_unknown_place_fragments_are_not_neighborhood_targets()
+    {
+        var run = Crawl();
+        run.Pages[1].Study.Add(new() { Kind = "address", Values = new()
+            { ["locality"] = "Riverside", ["region"] = "OH", ["countryCode"] = "US" } });
+        run.Keywords = ["books Riverside", "books Garfield Heights", "books Short North", "books near me"];
+        var plans = NeighborhoodPlanner.Build(run, new() { Areas = [North,
+            North with { Id = "river", Name = "Riverside" }, North with { Id = "garfield", Name = "Garfield" }] }, Stores);
+        Assert.Equal(["books Short North"], Assert.Single(plans, p => p.Area == North).Intent.Targets!);
+        Assert.All(plans.Where(p => p.Area != North), p => Assert.Empty(p.Intent.Targets!));
+    }
+
+    [Fact]
+    public void Unrelated_markets_and_brands_do_not_supply_local_guides_or_suggestions()
+    {
+        var run = Crawl();
+        run.Keywords = ["books near me", "library Houston TX", "Other Branch near me", "Local Branch near me"];
+        run.Pages.Add(Page(Root + "guide", "Library in Short North Columbus"));
+        var plans = NeighborhoodPlanner.Build(run, new() { Areas = [North,
+            North with { Id = "other", Name = "Central", City = "Houston", Region = "TX", Latitude = 30 }] },
+            [Site("1") with { Brand = "Local Branch" }, Site("2", 30) with { Brand = "Other Branch" }]);
+        var plan = Assert.Single(plans, p => p.Area == North);
+        Assert.Empty(plan.CoverageUrl);
+        Assert.Equal(["books near short north columbus oh", "local branch near short north columbus oh"], plan.Intent.Suggestions!);
+    }
+
+    [Fact]
+    public void Only_saved_near_duplicates_of_two_area_guides_prompt_consolidation()
+    {
+        var run = Crawl();
+        run.Keywords = ["library near me"];
+        var first = Page(Root + "a", "Libraries near Short North in Columbus");
+        var second = Page(Root + "b", "Library in Short North Columbus OH");
+        run.Pages.AddRange([first, second]);
+        run.Pages[1].Title = "Short North library";
+        run.Duplicates = [new() { Url = first.Url, OtherUrl = Stores[0].Url }];
+        Assert.Equal("Improve", Plan(run, null).Decision);
+        run.Duplicates.Add(new() { Url = second.Url, OtherUrl = first.Url, Distance = 2 });
+        Assert.Equal("Consolidate", Plan(run, null).Decision);
+    }
 
     [Fact]
     public void Decision_uses_demand_and_local_value()

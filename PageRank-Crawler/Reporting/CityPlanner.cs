@@ -4,7 +4,10 @@ using PageRank_Crawler.Models;
 namespace PageRank_Crawler.Reporting;
 
 internal sealed record CityPlan(CityMarket Market, IReadOnlyList<StoreSite> Locations, IReadOnlyList<StoreSite> Held,
-    IReadOnlyList<SnapshotPage> Directories, IReadOnlyList<SnapshotPage> LocalPages, IReadOnlyList<StoreLink> Links);
+    IReadOnlyList<SnapshotPage> Directories, IReadOnlyList<SnapshotPage> LocalPages, IReadOnlyList<StoreLink> Links)
+{
+    public LocalIntentEvidence Intent { get; init; } = new();
+}
 
 internal static class CityPlanner
 {
@@ -12,6 +15,7 @@ internal static class CityPlanner
     {
         var groups = sites.Where(s => s.Market != null).ToLookup(s => s.Market!);
         if (groups.Count == 0) return [];
+        var keywords = new LocalKeywords(run, groups.Select(g => g.Key), sites);
         var markets = groups.SelectMany(g => Names(g.Key).Select(name => (name, g.Key)))
             .ToLookup(t => t.name, t => t.Key);
         var pages = run.Pages.ToDictionary(p => p.Url);
@@ -33,7 +37,8 @@ internal static class CityPlanner
             var sources = coverage[(group.Key, true)].ToArray();
             var recommendations = sources.Select(p => p.Url).DefaultIfEmpty("")
                 .SelectMany(source => eligible.Select(site => NeighborhoodPlanner.Recommend(source, site, links))).ToArray();
-            plans.Add(new(group.Key, eligible, held, sources, coverage[(group.Key, false)].ToArray(), recommendations));
+            plans.Add(new(group.Key, eligible, held, sources, coverage[(group.Key, false)].ToArray(), recommendations)
+                { Intent = keywords.Evidence(group.Key, "", eligible) });
         }
         return plans;
     }
