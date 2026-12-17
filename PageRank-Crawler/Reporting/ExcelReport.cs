@@ -447,6 +447,7 @@ public static class ExcelReport
         var number = 0;
         foreach (var sheet in package.Workbook.Worksheets.ToArray())
         {
+            HashSet<string>? reserved = null;
             var table = sheet.Tables.FirstOrDefault();
             var header = table?.Address.Start.Row ?? 1;
             var id = table?.Columns.FirstOrDefault(c => c.Name is "ID" or "Area ID");
@@ -454,7 +455,14 @@ public static class ExcelReport
             {
                 if (cell.Value is not string text || (text.Length <= 32767 && text.AsSpan().Count('\n') <= 253))
                     continue;
-                var key = $"Full text #{++number}";
+                // MATCH ignores case. Reserve literal labels above and below this cell before
+                // assigning the first key, since sorting can bring any literal to the top.
+                const string prefix = "Full text #";
+                reserved ??= sheet.Cells.Select(c => c.Value).OfType<string>()
+                    .Where(s => s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                string key;
+                do key = $"{prefix}{++number}"; while (reserved.Contains(key));
                 var column = ExcelCellAddress.GetColumnLetter(cell.Start.Column);
                 var field = table == null ? column : sheet.Cells[header, cell.Start.Column].Text;
                 var idCell = id == null ? null : sheet.Cells[cell.Start.Row, id.Position + 1];

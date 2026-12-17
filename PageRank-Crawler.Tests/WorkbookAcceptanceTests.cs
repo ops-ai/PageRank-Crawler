@@ -101,6 +101,40 @@ public class WorkbookAcceptanceTests
     }
 
     [Fact]
+    public void Long_text_return_matches_the_original_page_even_with_literal_keys_and_sorting()
+    {
+        var run = Run();
+        var original = Site + "/middle";
+        run.Pages = [
+            new() { Url = Site + "/z", Title = "Full text #1" },
+            new() { Url = Site + "/y", Title = "FULL TEXT #2" },
+            new() { Url = original, Title = new string('x', 33000) },
+            new() { Url = Site + "/a", Title = "full TEXT #3" }
+        ];
+        using var book = Export(run);
+        var sheets = book.Workbook.Worksheets;
+        var pages = sheets["Page Stats"];
+        var first = Rows(sheets, "Long Text").First(c => c[2] == pages.Name && c[3] == "Title");
+        var link = first.Sheet.Cells[first.Number, 7];
+        const string lookup = "MATCH(INDEX($A:$A,ROW()),'Page Stats'!$O:$O,0)";
+        Assert.StartsWith($"HYPERLINK(\"#'Page Stats'!O\"&{lookup},", link.Formula);
+        link.Formula = lookup;
+        void CheckTarget()
+        {
+            link.Calculate();
+            var target = link.GetValue<int>();
+            Assert.Equal(original, pages.Cells[target, 1].Text);
+            Assert.Equal(first[1], pages.Cells[target, 15].Text);
+        }
+        CheckTarget();
+        var end = pages.Tables[0].Address.End;
+        pages.Cells[2, 1, end.Row, end.Column].Sort(0);
+        Assert.Equal(original, pages.Cells["A3"].Text);
+        CheckTarget();
+        Assert.Single(pages.Cells["O2:O5"], c => first[1].Equals(c.Text, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void Zero_issues_with_optional_sources_and_a_repeated_metric()
     {
         var run = Run();
