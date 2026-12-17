@@ -96,6 +96,29 @@ public sealed class NeighborhoodPlannerTests
         Assert.Equal(["1", "2"], wide.CandidateIds);
     }
 
+    [Theory]
+    [InlineData("Ohio", "OH")]
+    [InlineData("OH", "Ohio")]
+    public void State_codes_and_names_share_targets_queries_and_directory(string address, string map)
+    {
+        var run = Crawl();
+        run.Pages[1].Study.Add(new() { Kind = "address", Values = new()
+            { ["locality"] = "Columbus", ["region"] = address, ["countryCode"] = "US" } });
+        run.Keywords = ["car wash Short North Columbus Ohio"];
+        var plan = Plan(run, Local, North with { Region = map });
+        Assert.Equal(run.Keywords, plan.Intent.Targets!);
+        Assert.Equal(run.Queries, plan.Intent.Queries!);
+        Assert.Equal(Parent, plan.ParentUrl);
+    }
+
+    [Fact]
+    public void Out_of_inventory_state_qualifiers_do_not_seed_generic_suggestions()
+    {
+        var run = Crawl();
+        run.Keywords = ["book shop", "bikes Houston TX", "tools Austin Texas", "books Durham North Carolina"];
+        Assert.Equal(["book shop near short north columbus oh"], Plan(run, Local).Intent.Suggestions!);
+    }
+
     [Fact]
     public void Saved_targets_are_distinct_from_suggestions_and_observed_demand()
     {

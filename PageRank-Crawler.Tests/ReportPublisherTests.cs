@@ -83,6 +83,33 @@ public sealed class ReportPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task Keyword_override_checks_the_saved_revision_for_both_managed_outputs()
+    {
+        var run = Run();
+        run.Keywords = ["saved"];
+        await Save(run, First);
+        var input = Capture(First);
+        var original = File.ReadAllBytes(input);
+        var file = Path.Combine(_root.FullName, "keywords.txt");
+        File.WriteAllText(file, "override");
+        var stale = RunSnapshotStore.Load(input);
+        stale.Keywords = ["older"];
+        var dir = Path.Combine(_root.FullName, "stale");
+        await RunSnapshotStore.SaveAsync(stale, dir, default, false);
+        foreach (var output in new[] { Current, Archive(First) })
+        {
+            ReportCommand.Run(Config, [input, output, "--keywords", file]);
+            Assert.Equal(original, File.ReadAllBytes(input));
+            var published = File.ReadAllBytes(output);
+            File.WriteAllText(file, "saved");
+            Assert.Throws<InvalidOperationException>(() => ReportCommand.Run(Config,
+                [Path.Combine(dir, "snapshot.json"), output, "--keywords", file]));
+            Assert.Equal(published, File.ReadAllBytes(output));
+            File.WriteAllText(file, "override");
+        }
+    }
+
+    [Fact]
     public async Task Older_completion_preserves_latest_snapshot_and_reports_and_allows_separate_replay()
     {
         await Save(Run(1), Next);

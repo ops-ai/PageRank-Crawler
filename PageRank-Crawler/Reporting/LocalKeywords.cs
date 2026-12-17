@@ -53,7 +53,13 @@ internal sealed class LocalKeywords
         (" " + text + " ").Replace(" " + name + " ", " ", StringComparison.Ordinal).Trim();
 
     internal static CityMarket Market(NeighborhoodArea a) => new(a.City, a.Region, a.Country);
-    internal static CityMarket Key(CityMarket m) => new(Words(m.City), Words(m.Region), Words(m.Country));
+    internal static CityMarket Key(CityMarket m)
+    {
+        var country = Words(m.Country);
+        var region = Words(m.Region);
+        if (country == "us") region = KeywordWords.UsStateCode(region) ?? region;
+        return new(Words(m.City), region, country);
+    }
 
     public LocalKeywords(RunSnapshot run, IEnumerable<CityMarket> inventory, IReadOnlyList<StoreSite> stores,
         IReadOnlyList<NeighborhoodArea>? areas = null)
@@ -81,6 +87,9 @@ internal sealed class LocalKeywords
             var signature = Signature(subject);
             if (place == null)
             {
+                // An unknown city followed by a state is not a reusable topic.
+                var topic = Remove(words, "near me");
+                if (Suffixes(topic).Any(s => KeywordWords.UsStateCode(s) != null)) continue;
                 generic.Add(subject);
                 if (Contains(words, "near me")) nearby.TryAdd(signature, words);
                 else fallback.TryAdd(signature, $"{words} near me");
@@ -186,7 +195,7 @@ internal sealed class LocalKeywords
                 rest = Remove(rest, region);
                 // The inventory may have a code while the keyword spells out the state.
                 foreach (var suffix in Suffixes(rest))
-                    if (Signature(suffix) == region) { rest = Remove(rest, suffix); break; }
+                    if (KeywordWords.UsStateCode(suffix) == region) { rest = Remove(rest, suffix); break; }
             }
         }
         rest = Remove(Remove(rest, "near me"), "near");
@@ -214,14 +223,14 @@ internal sealed class LocalKeywords
             return $"{after[0]} {after[1]}";
         var first = after[0];
         if (KeywordWords.IsStopWord(first) && after.Length > 1) return "";
-        return Signature(first).Length == 2 ? first : "";
+        return Signature(first).Length == 2 || KeywordWords.UsStateCode(first) != null ? first : "";
     }
 
     private CityMarket? Resolve(string city, string words)
     {
         var region = RegionAfter(city, words);
         var options = markets[city].Where(m => region == "" || region == m.Country ||
-            region == m.Region || (m.Country == "us" && Signature(m.Region) == Signature(region))).ToArray();
+            region == m.Region || (m.Country == "us" && m.Region == KeywordWords.UsStateCode(region))).ToArray();
         if (options.Length == 1) return options[0];
         if (options.Select(m => m.Region).Distinct().Count() > 1) return null;
         return options.Where(m => Contains(words, m.Country)).ToArray() is [var one] ? one : null;

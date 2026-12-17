@@ -75,6 +75,8 @@ internal static class ReportPublisher
         Protect(report.Inventory, [output]);
         Protect(report.KeywordFile, [output]);
         var run = RunSnapshotStore.Load(input);
+        // The override belongs to the report, not the saved revision checked at commit.
+        var original = report.KeywordFile == null ? null : Version(run);
         if (report.KeywordFile != null)
             run.Keywords = Commands.CrawlCommand.ReadKeywords(report.KeywordFile);
         // A capture can come from a separate runs tree, e.g. an offline review.
@@ -84,7 +86,7 @@ internal static class ReportPublisher
             ? hostDirectory.Parent?.FullName ?? configuredRoot : configuredRoot;
         var inputs = Geography.Prepare(run, report, true, cancellationToken);
         Serialized(run, cancellationToken, () =>
-            PublishLocked(run, root, inputs, [output], cancellationToken, configuredRoot));
+            PublishLocked(run, root, inputs, [output], cancellationToken, configuredRoot, original));
     }
 
     // Two paths are supplied in current, archive order. Commit the shared path last.
@@ -93,7 +95,8 @@ internal static class ReportPublisher
         Serialized(run, cancellationToken, () => PublishLocked(run, runsRoot, inputs, paths, cancellationToken));
 
     private static void PublishLocked(RunSnapshot run, string runsRoot, NeighborhoodInputs inputs,
-        IReadOnlyList<string> paths, CancellationToken cancellationToken, string? configuredRoot = null)
+        IReadOnlyList<string> paths, CancellationToken cancellationToken, string? configuredRoot = null,
+        string? original = null)
     {
         if (paths.Count is < 1 or > 2)
             throw new ArgumentException("Specify one or two report paths.", nameof(paths));
@@ -103,7 +106,7 @@ internal static class ReportPublisher
         var sibling = Path.Combine(Path.GetDirectoryName(archive)!, "snapshot.json");
         var managedArchive = Path.GetFileName(archive).Equals($"{host}.xlsx", StringComparison.OrdinalIgnoreCase)
             && File.Exists(sibling) && (paths.Count == 2 || !current);
-        var version = current || managedArchive ? Version(run) : "";
+        var version = current || managedArchive ? original ?? Version(run) : "";
         // History adds gap notes for the workbook. Keep retries on the original revision.
         var study = run.Study;
         run.Study = [.. study];
