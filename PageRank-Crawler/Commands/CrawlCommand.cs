@@ -12,6 +12,7 @@ public static class CrawlCommand
 {
     public static async Task RunAsync(AppConfig config, ILogger logger, string url, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var start = new Uri(url);
         var runDirectory = Path.Combine(RunsRoot(config), start.Host, DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss"));
         Directory.CreateDirectory(runDirectory);

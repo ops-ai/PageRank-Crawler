@@ -15,6 +15,25 @@ public sealed class ReportCommandTests : IDisposable
     private string FilePath(string name) => Path.Combine(_directory.FullName, name);
 
     [Fact]
+    public async Task Dispatch_forwards_cancellation_to_all_report_producers()
+    {
+        var input = FilePath("snapshot.json");
+        var output = FilePath("report.xlsx");
+        File.WriteAllText(input, """{"host":"example.test"}""");
+        File.WriteAllText(output, "previous");
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        // Invalid live inputs ensure a missing token cannot start a crawl or contact GSC.
+        Assert.Equal(130, await Program.DispatchAsync(["https://"], cancellation.Token));
+        Assert.Equal(130, await Program.DispatchAsync(["crawl", "https://"], cancellation.Token));
+        Assert.Equal(130, await Program.DispatchAsync(["gsc", "--csv"], cancellation.Token));
+        Assert.Equal(130, await Program.DispatchAsync(["report", input, output], cancellation.Token));
+        Assert.Equal("previous", File.ReadAllText(output));
+        Assert.Equal(2, _directory.GetFileSystemInfos().Length);
+    }
+
+    [Fact]
     public async Task Replay_reads_legacy_snapshot_without_side_effects()
     {
         var input = FilePath("snapshot.json");

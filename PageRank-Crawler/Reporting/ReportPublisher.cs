@@ -58,8 +58,10 @@ internal static class ReportPublisher
             }
         }), cancellationToken);
 
-    internal static void Replay(string input, string output, string? inventory, string configuredRoot)
+    internal static void Replay(string input, string output, string? inventory, string configuredRoot,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!string.Equals(Path.GetExtension(output), ".xlsx", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Choose an .xlsx output path.");
         Protect(input, [output]);
@@ -70,8 +72,8 @@ internal static class ReportPublisher
         var hostDirectory = Path.GetFileName(input) == "latest.json" ? parent : parent?.Parent;
         var root = hostDirectory?.Name.Equals(Host(run), StringComparison.OrdinalIgnoreCase) == true
             ? hostDirectory.Parent?.FullName ?? configuredRoot : configuredRoot;
-        Serialized(run, default, () =>
-            PublishLocked(run, root, NeighborhoodInputs.Load(inventory), [output], default, configuredRoot));
+        Serialized(run, cancellationToken, () =>
+            PublishLocked(run, root, NeighborhoodInputs.Load(inventory), [output], cancellationToken, configuredRoot));
     }
 
     // Two paths are supplied in current, archive order. Commit the shared path last.

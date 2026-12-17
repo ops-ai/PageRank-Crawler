@@ -12,6 +12,7 @@ public static class GscCommand
 {
     public static async Task RunAsync(AppConfig config, ILogger logger, string[] args, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string? csvDirectory = null;
         if (args.Length > 0)
         {

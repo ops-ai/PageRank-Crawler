@@ -9,6 +9,29 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        using var cancellation = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            cancellation.Cancel();
+        }
+
+        if (args is ["diff" or "whatif", ..])
+            return await DispatchAsync(args, cancellation.Token).ConfigureAwait(false);
+
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            return await DispatchAsync(args, cancellation.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= Cancel;
+        }
+    }
+
+    internal static async Task<int> DispatchAsync(string[] args, CancellationToken cancellationToken)
+    {
         if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
         {
             PrintHelp();
@@ -22,7 +45,7 @@ public static class Program
             var config = ConfigLoader.Load();
             if (args[0].StartsWith("http://", StringComparison.OrdinalIgnoreCase) || args[0].StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
-                await CrawlCommand.RunAsync(config, logger, args[0]).ConfigureAwait(false);
+                await CrawlCommand.RunAsync(config, logger, args[0], cancellationToken).ConfigureAwait(false);
                 return 0;
             }
 
@@ -31,13 +54,13 @@ public static class Program
                 case "crawl":
                     if (args.Length < 2)
                         throw new InvalidOperationException("crawl needs a start URL.");
-                    await CrawlCommand.RunAsync(config, logger, args[1]).ConfigureAwait(false);
+                    await CrawlCommand.RunAsync(config, logger, args[1], cancellationToken).ConfigureAwait(false);
                     return 0;
                 case "gsc":
-                    await GscCommand.RunAsync(config, logger, args.Skip(1).ToArray(), CancellationToken.None).ConfigureAwait(false);
+                    await GscCommand.RunAsync(config, logger, args.Skip(1).ToArray(), cancellationToken).ConfigureAwait(false);
                     return 0;
                 case "report":
-                    ReportCommand.Run(config, args[1..]);
+                    ReportCommand.Run(config, args[1..], cancellationToken);
                     return 0;
                 case "diff":
                     DiffCommand.Run(config, logger, args.Skip(1).ToArray());
@@ -51,6 +74,17 @@ public static class Program
                     PrintHelp();
                     return 1;
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (args is ["report", var input, var output, ..])
+            {
+                var options = args.Length == 5 ? $" --neighborhoods \"{args[4]}\"" : "";
+                logger.LogWarning("Workbook replay cancelled. Retry with report \"{Snapshot}\" \"{Report}\"{Options}", input, output, options);
+            }
+            else
+                logger.LogWarning("Command cancelled.");
+            return 130;
         }
         catch (Exception ex)
         {
