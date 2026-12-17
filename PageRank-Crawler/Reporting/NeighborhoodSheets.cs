@@ -5,7 +5,7 @@ namespace PageRank_Crawler.Reporting;
 
 internal static class NeighborhoodSheets
 {
-    private const string Areas = "Neighborhoods", Detail = "Nearby Stores";
+    private const string Areas = "Neighborhoods", Detail = "Nearby Stores", Queries = "Neighborhood Queries";
     private const int Header = 4;
 
     internal static void Write(ExcelPackage package, IReadOnlyList<NeighborhoodPlan> plans)
@@ -15,7 +15,8 @@ internal static class NeighborhoodSheets
             "Review each area before publishing. Check driving access and operating status. Distances are straight-line miles.",
             ("Neighborhood", 23), ("Decision", 14), ("Evidence", 17), ("Why", 45), ("Market", 23),
             ("Within 2 mi", 14), ("Radius (mi)", 14), ("Candidates", 14), ("Shortfall", 13), ("Held pages", 14),
-            ("Shared stores by area ID", 32), ("Search demand", 52), ("Parent URL", 46),
+            ("Shared stores by area ID", 32), ("Search demand", 52),
+            ("Property queries", 18), ("Page queries", 18), ("Parent URL", 46),
             ("Current coverage", 50), ("Verified difference and source", 44), ("Automatic", 14),
             ("Manual", 12), ("Area ID", 29), ("Latitude", 16), ("Longitude", 16), ("Point source", 49),
             ("As of", 16), ("Point conflict", 14));
@@ -25,7 +26,13 @@ internal static class NeighborhoodSheets
             ("Address", 33), ("Suggested anchor", 40), ("Link", 16), ("Source URL", 49),
             ("Destination URL", 49), ("Link evidence or hold", 48), ("Store ID", 40), ("Area ID", 29),
             ("Store source", 34), ("Observed at", 26));
-        int row = Header, evidence = Header;
+        var queries = plans.Any(p => p.Queries.Count > 0) ? Start(package, Queries,
+            "Filter by area ID and scope. Property queries have no attributed page. Saved rows may omit demand.",
+            ("Neighborhood", 23), ("Return", 17), ("Scope", 21), ("Query", 42), ("Page URL", 48),
+            ("Impressions", 16), ("Clicks", 13), ("CTR", 14), ("Average position", 16), ("Area ID", 29),
+            ("Source and window", 49)) : null;
+        if (queries == null) summary.Column(13).Hidden = summary.Column(14).Hidden = true;
+        int row = Header, evidence = Header, queryRow = Header;
         foreach (var plan in plans)
         {
             var a = plan.Area;
@@ -34,7 +41,7 @@ internal static class NeighborhoodSheets
             var shared = plan.Overlap.Select(o => $"{o.Key} ({o.Value})");
             Values(summary, ++row, a.Name, plan.Decision, null, plan.Rationale, $"{a.City}, {a.Region}, {a.Country}",
                 s.WithinTwo, s.RadiusMiles, s.Candidates.Count, 3 - s.Candidates.Count, s.Held.Count,
-                plan.Overlap.Count > 0 ? string.Join("\n", shared) : "None", plan.Demand, plan.ParentUrl,
+                plan.Overlap.Count > 0 ? string.Join("\n", shared) : "None", plan.Demand, null, null, plan.ParentUrl,
                 plan.Coverage.Length > 0 ? plan.Coverage : "No confirmed match",
                 local == null ? "None supplied" : $"{local.Difference}\n{local.Source} ({local.AsOf:yyyy-MM-dd})\nProposed parent {local.ParentUrl}",
                 plan.Automatic, plan.Manual, a.Id, a.Latitude, a.Longitude, a.Source, a.AsOf.ToString("yyyy-MM-dd"), a.CoordinateConflict);
@@ -43,6 +50,22 @@ internal static class NeighborhoodSheets
             summary.Cells[row, 2].Style.Font.Color.SetColor(plan.Decision == "Defer" ? Amber : Teal);
             summary.Row(row).Height = 140;
             Link(summary, row, 3, detail, row - Header, "See stores");
+
+            if (queries != null)
+            {
+                foreach (var query in plan.Queries)
+                {
+                    var property = query.Page.Length == 0;
+                    var scope = property ? 0 : 1;
+                    Values(queries, ++queryRow, a.Name, null, property ? "Property only" : "Page attributed",
+                        query.Query, query.Page, query.Impressions, query.Clicks, query.Ctr, query.Position, a.Id, plan.QuerySource);
+                    queries.Cells[queryRow, 8].Style.Numberformat.Format = "0.00%";
+                    queries.Row(queryRow).Height = 76;
+                    Link(queries, queryRow, 2, summary, 2 * (row - Header) + scope, "See decision");
+                }
+                foreach (var scope in plan.Queries.GroupBy(q => q.Page.Length == 0 ? 0 : 1))
+                    Link(summary, row, 13 + scope.Key, queries, row - Header, $"See rows ({scope.Count()})", scope.Key);
+            }
 
             void Destination(string selection, StoreSite? site, double? miles, StoreLink? link)
             {
@@ -62,6 +85,7 @@ internal static class NeighborhoodSheets
         }
         Table(summary, Header, row, summary.Dimension.End.Column, 2);
         Table(detail, Header, evidence, detail.Dimension.End.Column, 2);
+        if (queries != null) Table(queries, Header, queryRow, queries.Dimension.End.Column, 2);
     }
 
     private static ExcelWorksheet Start(ExcelPackage package, string name, string note,
@@ -90,14 +114,18 @@ internal static class NeighborhoodSheets
     }
 
     // Use a numeric key per unique area ID. MATCH otherwise interprets wildcards and ignores case.
-    private static void Link(ExcelWorksheet sheet, int row, int column, ExcelWorksheet target, int key, string label)
+    private static void Link(ExcelWorksheet sheet, int row, int column, ExcelWorksheet target, int key, string label, int? scope = null)
     {
         var sourceColumn = sheet.Dimension.End.Column;
         sheet.Cells[row, sourceColumn].Value = key;
         var from = ExcelCellAddress.GetColumnLetter(sourceColumn);
         var to = ExcelCellAddress.GetColumnLetter(target.Dimension.End.Column);
         var cell = sheet.Cells[row, column];
-        var match = $"MATCH(INDEX(${from}:${from},ROW()),'{target.Name}'!${to}:${to},0)";
+        // Query keys encode the area plus one bit for property (0) or page (1) scope.
+        var current = $"INDEX(${from}:${from},ROW())";
+        if (scope.HasValue) current = $"{current}*2+{scope.Value}";
+        if (sheet.Name == Queries) current = $"INT({current}/2)";
+        var match = $"MATCH({current},'{target.Name}'!${to}:${to},0)";
         cell.Formula = $"HYPERLINK(\"#'{target.Name}'!A\"&{match},\"{label}\")";
         cell.Style.Font.UnderLine = true;
         cell.Style.Font.Color.SetColor(System.Drawing.Color.FromArgb(0, 85, 155));

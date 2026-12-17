@@ -219,6 +219,66 @@ public sealed class NeighborhoodPlannerTests
     }
 
     [Fact]
+    public void News_page_with_store_link_is_not_a_directory()
+    {
+        var run = Crawl();
+        run.Pages[0].Title = "Columbus news";
+        var plan = Plan(run, Local);
+        Assert.Equal("Defer", plan.Decision);
+        Assert.Empty(plan.ParentUrl);
+    }
+
+    [Fact]
+    public void Guide_for_another_market_does_not_block_a_distinct_local_guide()
+    {
+        var run = Crawl();
+        var other = North with { Id = "other", City = "Houston", Region = "TX", Latitude = 30 };
+        run.Pages.Add(Page(Root + "guide", "Car wash near Short North in Houston"));
+        var inputs = new NeighborhoodInputs { Areas = [North, other], LocalEvidence = [Local] };
+        var plans = NeighborhoodPlanner.Build(run, inputs, [.. Stores, Site("4", 30)]);
+        Assert.Equal("Create", plans.Single(p => p.Area == North).Decision);
+        Assert.Equal("Improve", plans.Single(p => p.Area == other).Decision);
+    }
+
+    [Fact]
+    public void Workbook_links_each_scope_to_every_matched_query_and_back()
+    {
+        var run = Crawl();
+        run.Queries.AddRange([
+            new() { Query = "best Short North car wash Columbus", Impressions = 2 },
+            new() { Query = "car wash Columbus Short North", Page = Parent, Impressions = 3 },
+            new() { Query = "car wash Columbus Short North", Page = Stores[0].Url, Impressions = 1 },
+            new() { Query = "car wash Columbus", Impressions = 150 }
+        ]);
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xlsx");
+        try
+        {
+            ExcelReport.WriteCopies(run, [path], new() { Areas = [North with { Selected = true }] });
+            using var package = new ExcelPackage(new FileInfo(path));
+            var area = package.Workbook.Worksheets["Neighborhoods"];
+            Assert.Contains("8 impressions", area.Cells["L5"].Text);
+            Assert.Contains("4 impressions", area.Cells["L5"].Text);
+            var detail = package.Workbook.Worksheets["Neighborhood Queries"];
+            Assert.NotNull(detail);
+            Assert.Equal(8, detail.Dimension.End.Row);
+            Assert.Equal(2, area.Cells.Count(c => c.Formula.Contains("Neighborhood Queries") && c.Formula.Contains("ROW()")));
+            for (var i = 0; i < 4; i++)
+            {
+                var query = run.Queries[i];
+                int row = 5 + i;
+                Assert.Contains("Neighborhoods", detail.Cells[row, 2].Formula);
+                Assert.Equal(query.Page == "" ? "Property only" : "Page attributed", detail.Cells[row, 3].Text);
+                Assert.Equal(query.Query, detail.Cells[row, 4].Text);
+                Assert.Equal(query.Page, detail.Cells[row, 5].Text);
+                Assert.Equal(query.Impressions, detail.Cells[row, 6].GetValue<double>());
+                Assert.Equal(North.Id, detail.Cells[row, 10].Text);
+                Assert.Contains("2026-11-30", detail.Cells[row, 11].Text);
+            }
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Workbook_uses_sort_stable_two_way_links_and_keeps_the_full_inventory()
     {
         var run = Crawl();
@@ -241,7 +301,7 @@ public sealed class NeighborhoodPlannerTests
                 var key = sheet.Tables[0].Address.End.Column;
                 for (int row = 5; row <= sheet.Dimension.End.Row; row++)
                 {
-                    var id = sheet.Cells[row, name == "Neighborhoods" ? 18 : 13].Text;
+                    var id = sheet.Cells[row, name == "Neighborhoods" ? 20 : 13].Text;
                     Assert.Equal(id == "A*?" ? "1" : "2", sheet.Cells[row, key].Text);
                 }
                 Assert.Contains(sheet.Cells, c => c.Formula.Contains("ROW()") && c.Formula.Contains(target));

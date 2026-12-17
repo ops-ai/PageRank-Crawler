@@ -13,7 +13,8 @@ internal sealed record StoreLink(string From, string To, string Anchor, string S
 
 internal sealed record NeighborhoodPlan(NeighborhoodArea Area, bool Automatic, StoreSelection Selection,
     string ParentUrl, string CoverageUrl, string Coverage, IReadOnlyList<StoreLink> Links,
-    IReadOnlyDictionary<string, int> Overlap, string Decision, string Rationale, string Demand, LocalEvidence? Local)
+    IReadOnlyDictionary<string, int> Overlap, string Decision, string Rationale, string Demand, LocalEvidence? Local,
+    IReadOnlyList<GscQueryRow> Queries, string QuerySource)
 {
     public bool Manual => Area.Manual || Area.Selected;
     public IReadOnlyList<string> CandidateIds => Selection.CandidateIds;
@@ -86,10 +87,10 @@ internal static class NeighborhoodPlanner
         Mentions(words, area.Name) && Market(words, area, inventory)
         && !inventory.Any(a => a != area && Mentions(words, a.Name) && Market(words, a, inventory));
 
-    private static (bool Positive, string Evidence) Demand(RunSnapshot run, NeighborhoodArea area,
+    private static (bool Positive, string Evidence, GscQueryRow[] Rows, string Source) Demand(RunSnapshot run, NeighborhoodArea area,
         IReadOnlyList<NeighborhoodArea> inventory, IReadOnlyList<(GscQueryRow Query, string Words)> queries)
     {
-        if (!run.GscImported) return (false, "Unknown — no GSC import");
+        if (!run.GscImported) return (false, "Unknown — no GSC import", [], "");
         var gsc = run.Gsc;
         var period = gsc is { StartDate.Length: > 0, EndDate.Length: > 0 }
             ? $"{gsc.StartDate} to {gsc.EndDate}" : "window unavailable";
@@ -106,8 +107,9 @@ internal static class NeighborhoodPlanner
                 $"{scope.Sum(q => q.Clicks)} clicks. Top: {example.Query} {example.Page}".TrimEnd());
         }
         if (rows.Length == 0) evidence.Add("Unknown — no unambiguous local car wash query");
-        evidence.Add($"GSC {gsc?.Source} {period}. Saved rows only, incomplete demand.");
-        return (rows.Any(q => q.Impressions > 0 || q.Clicks > 0), string.Join("\n", evidence));
+        var source = $"GSC {gsc?.Source} {period}. Saved rows only, incomplete demand.";
+        evidence.Add(source);
+        return (rows.Any(q => q.Impressions > 0 || q.Clicks > 0), string.Join("\n", evidence), rows, source);
     }
 
     private sealed record Edge(string From, string To, bool Redirect, string Evidence);
@@ -181,11 +183,13 @@ internal static class NeighborhoodPlanner
                 Count: links[d.Page.Url].Where(e => urls.Contains(e.To)).Select(e => e.To).Distinct().Count()))
                 .OrderByDescending(d => d.Count).ThenBy(d => d.Page.Url, StringComparer.Ordinal).ToArray();
             var parents = relevant.Where(d => Market(d.Text, area, inputs.Areas)
-                && (d.Text.Contains(" LOCATIONS ") || d.Text.Contains(" STORES ") || d.Count > 0)).ToArray();
+                && (d.Text.Contains(" LOCATIONS ") || d.Text.Contains(" STORES ") || d.Text.Contains(" STORE LOCATOR "))).ToArray();
             var parent = parents.FirstOrDefault(d => local == null || d.Page.Url == local.ParentUrl).Page;
             // An area-only guide can still serve this market when its links confirm the nearby stores.
             // If the market cannot be resolved, don't recommend creating a potentially duplicate page.
-            var possible = relevant.Where(d => Mentions(d.Text, area.Name) && (Wash(d.Text) || d.Count > 0)).ToArray();
+            var possible = relevant.Where(d => Mentions(d.Text, area.Name) && (Wash(d.Text) || d.Count > 0)
+                && !inputs.Areas.Any(a => a != area && Words(a.Name) == Words(area.Name)
+                    && Matches(d.Text, a, inputs.Areas))).ToArray();
             var guides = possible.Where(d => Matches(d.Text, area, inputs.Areas)
                     || (d.Count > 0 && !inputs.Areas.Any(a => a != area && Words(a.Name) == Words(area.Name))))
                 .Select(d => d.Page);
@@ -214,7 +218,7 @@ internal static class NeighborhoodPlanner
                 : "Before creating a guide, " + string.Join(" and ", missing) + ".";
             plans.Add(new(area, automatic, selection, parent?.Url ?? "", coverage.FirstOrDefault()?.Url ?? "",
                 string.Join("\n", coverage.Select(p => $"{p.Title} — {p.Url}")), recommendations, overlap,
-                decision, reason, demand.Evidence, local));
+                decision, reason, demand.Evidence, local, demand.Rows, demand.Source));
         }
         return plans;
     }
