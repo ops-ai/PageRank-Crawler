@@ -5,9 +5,18 @@ namespace PageRank_Crawler.Reporting;
 
 internal static class HistorySheet
 {
-    internal static void Write(ExcelPackage package, IReadOnlyList<HistoryRow> rows)
+    internal static void Write(ExcelPackage package, IReadOnlyList<HistoryRow> rows,
+        IReadOnlyDictionary<string, string> destinations, int limit)
     {
-        var sheet = package.Workbook.Worksheets.Add("Finding History");
+        var part = 0;
+        if (rows.Count == 0) WritePart(package, [], destinations, part);
+        foreach (var batch in rows.Chunk(limit)) WritePart(package, batch, destinations, part++);
+    }
+
+    private static void WritePart(ExcelPackage package, IReadOnlyList<HistoryRow> rows,
+        IReadOnlyDictionary<string, string> destinations, int part)
+    {
+        var sheet = package.Workbook.Worksheets.Add(Part("Finding History", part));
         sheet.TabColor = Navy;
         string[] headers = ["ID", "Status", "Current evidence", "Previous pages", "Observed pages", "Net change",
             "Unverified", "Added", "Removed", "Check", "Subject", "Last verified", "Verified at (UTC)",
@@ -37,20 +46,11 @@ internal static class HistorySheet
             }
             sheet.Row(row).Height = Math.Min(408, lines * 16 + 8);
             if (entry.HasCurrent)
-            {
-                var link = sheet.Cells[row, 3];
-                link.Formula = "HYPERLINK(\"#'Affected Pages'!A\"&MATCH(INDEX($A:$A,ROW()),'Affected Pages'!$A:$A,0),\"View evidence\")";
-                link.Style.Font.UnderLine = true;
-                link.Style.Font.Color.SetColor(Navy);
-            }
+                Link(sheet.Cells[row, 3], destinations[entry.Id], entry.Id, "View evidence");
         }
         Table(sheet, 1, row, headers.Length, 2);
         if (rows.Count == 0) sheet.Cells["A2"].Value = "No findings to compare.";
     }
 
-    private static string Join(IEnumerable<string> lines)
-    {
-        var text = string.Join("\n", lines);
-        return text.Length <= 32767 ? text : text[..32700] + "\n… See saved snapshot for remaining evidence.";
-    }
+    private static string Join(IEnumerable<string> lines) => string.Join("\n", lines);
 }

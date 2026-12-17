@@ -54,7 +54,27 @@ internal static class ReferenceSheets
     {
         "geo.latitude" or "geo.longitude" => "degrees",
         "hours.startWeekSecond" or "hours.endWeekSecond" => "seconds since Monday",
-        "request.wallTime" => "Unix seconds",
+        "request.wallTime" or "imageHistory.firstSeenSec" or "mediaHistory.firstSeenSec" or
+            "siteHistory.latestBylineSec" or "siteHistory.latestFirstSeenSec" or "siteHistory.observedAtSec" => "Unix seconds",
+        "alternate.lastModifiedMs" or "alternateHistory.firstSeenMs" or "alternateHistory.lastVerifiedMs" or
+            "console.timestamp" => "Unix milliseconds",
+        "pageHistory.hostAgeDays" => "days",
+        "pageHistory.rawDistance" or "pageHistory.distance" or "pageHistory.lastBodyDistance" or
+            "pageHistory.meanDistance" => "differing bits (64-bit SimHash)",
+        "pageHistory.internalLinks" or "pageHistory.externalLinks" or "pageHistory.internalDelta" or
+            "pageHistory.externalDelta" => "link occurrences",
+        "date.hours" or "time.hours" => "hours",
+        "date.minutes" or "time.minutes" => "minutes",
+        "time.seconds" => "seconds",
+        "style.opacity" => "0–1",
+        "node.fontSize" or "style.fontSize" => "CSS length (unit in value)",
+        "image.width" or "image.height" => "intrinsic CSS pixels",
+        "asset.width" or "asset.height" or "thumbnail.width" or "thumbnail.height" or "thumbnail.originalWidth" or
+            "thumbnail.originalHeight" or "preview.width" or "preview.height" => "pixels",
+        "browser.exceptions" or "browser.failedRequests" or "resources.distinctUrls" or "resources.numImages" or
+            "resources.numImagesWithContent" or "resources.numResources" or "resources.numResourcesWithContent" or
+            "pageHistory.intervals" or "resourceHost.count" or "exception.count" => "count",
+        _ when metric.EndsWith("Count", StringComparison.Ordinal) => "count",
         "money.nanos" => "billionths of currency unit",
         "money.units" => "currency units",
         "time.nanos" or "date.nanos" => "nanoseconds",

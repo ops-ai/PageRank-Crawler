@@ -80,6 +80,17 @@ dotnet run --project PageRank-Crawler -- whatif edits.csv
 
 Use `report <snapshot.json> <output.xlsx> [--neighborhoods <file>]` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and reads only saved data and any local neighborhood file.
 
+A crawl saves the snapshot before publishing two matching workbooks. A Search Console refresh updates that same run, including its saved snapshot. A late older crawl updates its own archive only. Replay writes one workbook and uses earlier same-host snapshots from the capture's runs tree when available. Edits made inside Excel are lost on regeneration. Keep manual choices in the neighborhood JSON and save any annotated workbook separately.
+
+If publication fails after the snapshot is saved, close the locked workbook or correct the reported input error. Rebuild the archived copy first. For the newest run only, also rebuild the current copy from the same snapshot and inventory. Run these commands from the original working directory, substituting the saved run, host and file paths. Omit both neighborhood options when no inventory is configured.
+
+```bash
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json runs/example.com/20260101-120000/example.com.xlsx --neighborhoods neighborhoods.json
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json example.com.xlsx --neighborhoods neighborhoods.json
+```
+
+If another run has become current, replay that newer snapshot for the current workbook. Keep historical reviews under separate names.
+
 `diff` compares the two newest snapshots for a host (`diff example.com`) or two `snapshot.json` paths. `whatif` reads a CSV and recomputes indexable PageRank without crawling again:
 
 ```csv
@@ -150,6 +161,32 @@ It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it th
 **Issue Detail** keeps one row per saved issue with the original code, URL, detail, priority and decision ID when assigned. Several rows can share a decision, and a single repair can affect many pages. **Opportunities** repeats the Search Console subset after import. An unmeasured low-impressions issue stays in the raw tables for coverage only. Page performance cells distinguish verified zeroes from unavailable values (blank) and label legacy nonzero values without a row marker.
 
 **Internal Links** counts graph rows by direction. Inbound excludes external links. Outbound includes them. **Link Detail** retains source, destination, anchor, region and occurrence count for each edge. **Keyword Coverage** combines weighted scores and separate placement totals with the number of matching pages. **Keyword Targeting** shows the best page and competition. Empty inputs are identified on the sheets.
+
+**Finding History** compares each check and subject across earlier captures. Replaying or reimporting a capture keeps its original identity (site, start URL and UTC crawl time). A single observation is Baseline. Comparable later observations can be New, Persistent, Resolved or Regression. Missing coverage can leave a finding Unverified or a partly rechecked group with a blank net change. Review predecessor IDs and previous evidence before interpreting a changed group.
+
+### Worksheet inventory
+
+The first four tabs are **Fix First**, **Needs Review**, **Affected Pages** and **Crawl Summary**. Use the column filters inside the tables, then clear filters on the destination before following a link to a hidden row. To inspect all sources, filter by ID. For all repairs on one page, filter by Source URL. Page counts use distinct URLs. Occurrences count observations or recorded links, including repeats.
+
+| Section | Sheets and availability |
+| --- | --- |
+| Decisions | Finding History and Issue Detail accompany the four opening tabs. |
+| Locations | Store Coverage when there are sites or exclusions. Neighborhoods and Nearby Stores for discovered or selected places. Neighborhood Queries when query rows match. |
+| Crawl | Page Stats, Raw vs Rendered, Robots Blocked, Redirects & Canonicals, Orphan Pages, Crawl Traps, Near Duplicates and Structured Data. Captures with the evidence catalog also have Crawl Evidence and Content. |
+| Links and keywords | Internal Links, Link Detail, Keyword Coverage and Keyword Targeting. Link Suggestions appears when suggestions exist. |
+| Search Console | GSC Pages, GSC Queries, Opportunities, Title Match, GSC Breakdown Sample and Query Coverage Sample after import. Each sample shows at most 10,000 rows. |
+| Visibility and imports | Visibility and Visibility Findings for saved checks. Data Sources for optional import mappings. Supplied files enable Registry Events, CrUX Observations and Merchant Offers. CrUX and merchant rows are capped at the first 10,000 per sheet. |
+| Measurements | Field Reference for saved catalogs. Measurement Samples shows up to 12 retained values per metric, even when several definitions share that metric. Check the units, total observations and original capture limits before interpreting a sample. |
+
+Neighborhoods combines automatic matches with editor selections. Distances are straight-line miles. The search starts at two miles and expands to the third eligible physical store or five miles, whichever comes first. Check shortfalls, holds, shared destinations, local evidence and demand before creating a page. Unknown demand means there is insufficient search evidence.
+
+Large work lists, supporting tables and history continue on numbered tabs after 1,048,572 data rows. A decision links to the first sheet containing its evidence. Follow **Next evidence** and filter by the same ID on subsequent sheets. Values over 32,767 UTF-16 units or 253 line breaks have a **Full text** key. Follow the link to **Long Text**, filter by key and read **Part** in numeric order across any continuation sheets. Concatenate the Text values without separators to recover the original. Use **Back to value** to return. These chunks do not add observations. Export cannot recover data that was missing or sampled during capture.
+
+### Offline verification
+
+The December 16, 2026 portal replay covered 294 URLs and 215 original issues. It yielded 6 repairs, 89 reviews, 222 evidence rows and 95 baseline entries. The six broken destinations had 13 links across six sources. The store sample had 165 geocoded pages across five brands including 13 coming-soon holds, plus five separate exclusions. Three Columbus reference points reached a third candidate at 2.58 miles (Short North), 2.35 miles (Clintonville) and 3.10 miles (German Village). Switching the manual selection kept the automatic matches. Search demand remained unknown. Those results describe one saved capture. The comparison tests use separate synthetic runs.
+
+### Crawl checks
 
 The crawler checks the following conditions.
 

@@ -12,8 +12,11 @@ public static class ExcelReport
     public static void Write(RunSnapshot snapshot, string path) => WriteCopies(snapshot, [path]);
 
     internal static void WriteCopies(RunSnapshot snapshot, IReadOnlyList<string> paths, NeighborhoodInputs? inputs = null,
-        IReadOnlyList<HistoryRow>? history = null, CancellationToken cancellationToken = default, Action? beforeCommit = null)
+        IReadOnlyList<HistoryRow>? history = null, CancellationToken cancellationToken = default, Action? beforeCommit = null,
+        int dataRowsPerSheet = WorkbookNavigation.MaxDataRows)
     {
+        if (dataRowsPerSheet is < 1 or > WorkbookNavigation.MaxDataRows)
+            throw new ArgumentOutOfRangeException(nameof(dataRowsPerSheet));
         if (paths.Count is < 1 or > 2)
             throw new ArgumentException("Specify one or two report paths.", nameof(paths));
 
@@ -23,7 +26,7 @@ public static class ExcelReport
             Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.xlsx")).ToArray();
         try
         {
-            Render(snapshot, staged[0], inputs ?? new(), history);
+            Render(snapshot, staged[0], inputs ?? new(), history, dataRowsPerSheet);
             cancellationToken.ThrowIfCancellationRequested();
             using (var check = new ExcelPackage(new FileInfo(staged[0])))
             {
@@ -31,7 +34,8 @@ public static class ExcelReport
                 var summary = sheets[WorkbookNavigation.Summary]
                     ?? throw new InvalidDataException("Rendered workbook has no crawl summary.");
                 var expected = sheets.Where(s => s != summary).Select(s => $"'{s.Name.Replace("'", "''")}'!A1");
-                var contents = summary.Cells.Select(c => c.Hyperlink).OfType<ExcelHyperLink>();
+                var contents = summary.Cells[3, 1, 2 + WorkbookNavigation.ContentRows(sheets), 3]
+                    .Select(c => c.Hyperlink).OfType<ExcelHyperLink>();
                 if (!contents.Select(link => link.ReferenceAddress).SequenceEqual(expected))
                     throw new InvalidDataException("Crawl Summary contents do not match the rendered worksheets.");
             }
@@ -83,7 +87,7 @@ public static class ExcelReport
         if (existing) File.Delete(backup);
     }
 
-    private static void Render(RunSnapshot snapshot, string path, NeighborhoodInputs inputs, IReadOnlyList<HistoryRow>? history)
+    private static void Render(RunSnapshot snapshot, string path, NeighborhoodInputs inputs, IReadOnlyList<HistoryRow>? history, int limit)
     {
         EnsureLicense();
         using var stream = new FileStream(path, FileMode.CreateNew);
@@ -91,12 +95,12 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         var findings = FindingBuilder.Build(snapshot);
-        ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings));
-        var summary = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
+        var destinations = ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings), limit);
+        var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         var sites = StoreCoverage.Build(snapshot, inputs);
         NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites));
         StoreCoverage.Write(package, sites);
-        HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []));
+        HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []), destinations, limit);
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
         var issues = snapshot.Issues.Select(issue =>
@@ -112,11 +116,14 @@ public static class ExcelReport
                     : finding.List == WorkList.Fix ? WorkbookNavigation.Fix : WorkbookNavigation.Review
             };
         }).ToList();
-        Add(package, "Issue Detail", issues, "No source issues were recorded.");
-        Add(package, "Page Stats", snapshot.Pages.Select(PageStatRow.From));
+        void AddRows<T>(string name, IEnumerable<T> rows, string empty = "No matching rows recorded in this snapshot.") =>
+            Add(package, name, rows, empty, limit);
+
+        AddRows("Issue Detail", issues, "No source issues were recorded.");
+        AddRows("Page Stats", snapshot.Pages.Select(PageStatRow.From));
         if (snapshot.EvidenceVersion != null)
         {
-            Add(package, "Crawl Evidence", snapshot.Pages.Where(p => p.Diagnostics != null).Select(p => new
+            AddRows("Crawl Evidence", snapshot.Pages.Where(p => p.Diagnostics != null).Select(p => new
             {
                 p.Url, p.Diagnostics!.Template, p.Diagnostics.Representation, p.Diagnostics.RegistrableDomain,
                 FetchStatus = p.Http?.Status, BodyBytes = p.Http?.DecodedBytesRead, BodyTruncated = p.Http?.BodyTruncated,
@@ -126,53 +133,55 @@ public static class ExcelReport
                 RenderedSampleCapped = p.Document?.Rendered?.SampleLimitReached,
                 TokenComparisonPartial = p.Document?.TokenComparisonPartial, BrowserResponsesCapped = p.Document?.BrowserResponsesCapped
             }));
-            Add(package, "Content", snapshot.Pages.Where(p => p.Diagnostics != null)
+            AddRows("Content", snapshot.Pages.Where(p => p.Diagnostics != null)
                 .SelectMany(p => p.Diagnostics!.Findings.Select(f => (p.Url, p.Diagnostics.Template, Finding:f)))
                 .GroupBy(r => (r.Template, r.Finding)).Select(g => new {
                     g.Key.Template, g.Key.Finding, UrlCount = g.Count(), ExampleUrl = g.First().Url,
                     SuggestedEdit = g.Key.Finding.Contains("title") ? "Review the page title and its template." : "Review the meta description and its template."
                 }));
         }
-        Add(package, "Raw vs Rendered", snapshot.Pages.Where(page => page.TitleDiffers || page.CanonicalDiffers || page.MetaRobotsDiffers || page.RenderedOnlyLinks > 0 || page.WordCount != page.RawWordCount).Select(RawRenderedRow.From));
-        Add(package, "Robots Blocked", snapshot.Pages.Where(page => !page.RobotsAllowed).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.InSitemap ? "In sitemap" : "Discovered from a link" }));
-        Add(package, "Redirects & Canonicals", RedirectRows(snapshot));
-        Add(package, "Orphan Pages", snapshot.Pages.Where(page => page.InSitemap && page.InboundLinks == 0 && !page.Url.Equals(snapshot.StartUrl, StringComparison.Ordinal)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.IndexableReason }));
-        Add(package, "Crawl Traps", snapshot.Patterns.Where(pattern => pattern.Discovered > 1).Select(pattern => new PatternRow { Pattern = pattern.Pattern, Discovered = pattern.Discovered, Crawled = pattern.Crawled }));
-        Add(package, "Near Duplicates", snapshot.Duplicates.Select(duplicate => new DuplicateRow { Url = duplicate.Url, OtherUrl = duplicate.OtherUrl, Distance = duplicate.Distance, Title = duplicate.Title }));
-        Add(package, "Structured Data", snapshot.Pages.Where(page => page.JsonLdTypes.Length > 0 || snapshot.Issues.Any(issue => issue.Code == "missing-structured-data" && issue.Url == page.Url)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.JsonLdTypes.Length == 0 ? "Missing expected type" : page.JsonLdTypes }));
+        AddRows("Raw vs Rendered", snapshot.Pages.Where(page => page.TitleDiffers || page.CanonicalDiffers || page.MetaRobotsDiffers || page.RenderedOnlyLinks > 0 || page.WordCount != page.RawWordCount).Select(RawRenderedRow.From));
+        AddRows("Robots Blocked", snapshot.Pages.Where(page => !page.RobotsAllowed).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.InSitemap ? "In sitemap" : "Discovered from a link" }));
+        AddRows("Redirects & Canonicals", RedirectRows(snapshot));
+        AddRows("Orphan Pages", snapshot.Pages.Where(page => page.InSitemap && page.InboundLinks == 0 && !page.Url.Equals(snapshot.StartUrl, StringComparison.Ordinal)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.IndexableReason }));
+        AddRows("Crawl Traps", snapshot.Patterns.Where(pattern => pattern.Discovered > 1).Select(pattern => new PatternRow { Pattern = pattern.Pattern, Discovered = pattern.Discovered, Crawled = pattern.Crawled }));
+        AddRows("Near Duplicates", snapshot.Duplicates.Select(duplicate => new DuplicateRow { Url = duplicate.Url, OtherUrl = duplicate.OtherUrl, Distance = duplicate.Distance, Title = duplicate.Title }));
+        AddRows("Structured Data", snapshot.Pages.Where(page => page.JsonLdTypes.Length > 0 || snapshot.Issues.Any(issue => issue.Code == "missing-structured-data" && issue.Url == page.Url)).Select(page => new UrlDetailRow { Url = page.Url, Detail = page.JsonLdTypes.Length == 0 ? "Missing expected type" : page.JsonLdTypes }));
         var inbound = CountLinks(snapshot.Links.Where(l => !l.External), l => l.To, pages, "Inbound");
         var outbound = CountLinks(snapshot.Links, l => l.From, pages, "Outbound (includes external)");
-        Add(package, "Internal Links", inbound.Concat(outbound));
-        Add(package, "Link Detail", snapshot.Links, "No source or target links were saved.");
+        AddRows("Internal Links", inbound.Concat(outbound));
+        AddRows("Link Detail", snapshot.Links, "No source or target links were saved.");
         if (snapshot.Suggestions.Count > 0)
-            Add(package, "Link Suggestions", snapshot.Suggestions);
+            AddRows("Link Suggestions", snapshot.Suggestions);
 
         const string noKeywords = "No keyword rows saved. Check the keyword input and crawl coverage.";
-        Add(package, "Keyword Coverage", KeywordCoverage(snapshot.KeywordHits),
+        AddRows("Keyword Coverage", KeywordCoverage(snapshot.KeywordHits),
             snapshot.KeywordHits.Count == 0 ? noKeywords : "No positive keyword matches in saved rows.");
-        Add(package, "Keyword Targeting", Targeting(snapshot), noKeywords);
+        AddRows("Keyword Targeting", Targeting(snapshot), noKeywords);
 
         if (snapshot.GscImported)
         {
-            Add(package, "GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(ReferenceSheets.SampleLimit));
-            Add(package, "Query Coverage Sample", snapshot.QueryCoverage.Take(ReferenceSheets.SampleLimit).Select(q => new
+            AddRows("GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(ReferenceSheets.SampleLimit));
+            AddRows("Query Coverage Sample", snapshot.QueryCoverage.Take(ReferenceSheets.SampleLimit).Select(q => new
             {
                 q.Page, q.Query, q.Impressions, q.DistinctQueryTerms, q.TitleFraction, q.DescriptionFraction, q.CombinedFraction,
                 TitleTerms = string.Join(" ", q.MatchedTitleTerms), DescriptionTerms = string.Join(" ", q.MatchedDescriptionTerms),
                 UrlTerms = string.Join(" ", q.MatchedUrlTerms), q.KeywordMatcherTitleMatch
             }));
-            Add(package, "Title Match", snapshot.TitleMatch);
-            Add(package, "GSC Pages", snapshot.Pages.Where(page => HasPerformance(page) ||
+            AddRows("Title Match", snapshot.TitleMatch);
+            AddRows("GSC Pages", snapshot.Pages.Where(page => HasPerformance(page) ||
                 page.CoverageState.Length > 0 || page.IndexVerdict.Length > 0 || page.GoogleCanonical.Length > 0 ||
                 page.LastCrawlTime.Length > 0 || page.InspectedAt != null).Select(GscPageRow.From));
-            Add(package, "GSC Queries", snapshot.Queries.Select(query => new GscQuerySheetRow { Query = query.Query, Page = query.Page, Clicks = query.Clicks, Impressions = query.Impressions, Ctr = query.Ctr, Position = query.Position }));
-            Add(package, "Opportunities", issues.Where(issue => issue.Code is "high-pagerank-low-impressions"
+            AddRows("GSC Queries", snapshot.Queries.Select(query => new GscQuerySheetRow { Query = query.Query, Page = query.Page, Clicks = query.Clicks, Impressions = query.Impressions, Ctr = query.Ctr, Position = query.Position }));
+            AddRows("Opportunities", issues.Where(issue => issue.Code is "high-pagerank-low-impressions"
                 or "striking-distance" or "indexable-not-indexed" or "google-canonical-mismatch"
                 or "query-missing-from-keywords" or "gsc-page-not-crawled"));
         }
 
         ReferenceSheets.Write(package, snapshot);
-        AddSummary(package, summary, snapshot, issues.Count(i => i.ID == null), inputs);
+        AddSummary(summary, snapshot, issues.Count(i => i.ID == null), inputs);
+        ContinueLongText(package, limit);
+        WorkbookNavigation.Contents(summary, package.Workbook.Worksheets);
         package.Save();
     }
 
@@ -206,7 +215,7 @@ public static class ExcelReport
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
     }
 
-    private static void AddSummary(ExcelPackage package, ExcelWorksheet sheet, RunSnapshot snapshot, int unmeasured, NeighborhoodInputs inputs)
+    private static void AddSummary(ExcelWorksheet sheet, RunSnapshot snapshot, int unmeasured, NeighborhoodInputs inputs)
     {
         sheet.TabColor = WorkbookNavigation.Navy;
         sheet.View.ShowGridLines = false;
@@ -224,7 +233,7 @@ public static class ExcelReport
         sheet.Cells["A2"].Value = "Workbook contents";
         sheet.Cells["A2"].Style.Font.Bold = true;
         sheet.Row(2).Height = 23;
-        var row = WorkbookNavigation.Contents(sheet, package.Workbook.Worksheets);
+        var row = 4; // Reserve space for contents after all continuations are known.
 
         void Heading(string text)
         {
@@ -290,6 +299,8 @@ public static class ExcelReport
         Line("Marked noindex", crawled.Count(page => page.IndexableReason == "noindex"));
         Line("Canonical points to another URL", crawled.Count(page => page.IndexableReason == "canonicalized"));
         Line("Redirects", fetched.Count(page => page.StatusCode is >= 300 and < 400));
+        foreach (var group in fetched.Where(p => p.StatusCode >= 400).GroupBy(p => p.StatusCode).OrderBy(g => g.Key))
+            Line($"HTTP {group.Key}", group.Count());
         Line("Errors (4xx and 5xx)", fetched.Count(page => page.StatusCode >= 400));
         Line("Blocked by robots.txt", crawled.Count(page => !page.RobotsAllowed));
         Line("URLs in the sitemap", crawled.Count(page => page.InSitemap));
@@ -382,9 +393,17 @@ public static class ExcelReport
     }
 
     internal static void Add<T>(ExcelPackage package, string name, IEnumerable<T> rows,
-        string empty = "No matching rows recorded in this snapshot.")
+        string empty = "No matching rows recorded in this snapshot.", int limit = WorkbookNavigation.MaxDataRows)
     {
-        var sheet = package.Workbook.Worksheets.Add(name);
+        var index = 0;
+        foreach (var batch in rows.Chunk(limit))
+            AddPart(package, name, index++, batch, empty);
+        if (index == 0) AddPart<T>(package, name, 0, [], empty);
+    }
+
+    private static void AddPart<T>(ExcelPackage package, string name, int index, T[] list, string empty)
+    {
+        var sheet = package.Workbook.Worksheets.Add(WorkbookNavigation.Part(name, index));
         sheet.TabColor = name switch
         {
             "Data Sources" or "Field Reference" or "Measurement Samples" => System.Drawing.Color.DimGray,
@@ -393,8 +412,7 @@ public static class ExcelReport
             _ => WorkbookNavigation.Navy
         };
         sheet.View.ShowGridLines = false;
-        var list = rows.ToList();
-        if (list.Count == 0)
+        if (list.Length == 0)
         {
             sheet.Cells["A1"].Value = empty;
             sheet.Column(1).Width = 75;
@@ -407,7 +425,7 @@ public static class ExcelReport
         sheet.View.FreezePanes(2, 2);
         try
         {
-            sheet.Cells[1, 1, Math.Min(list.Count + 1, 150), sheet.Dimension.End.Column].AutoFitColumns(14, 65);
+            sheet.Cells[1, 1, Math.Min(list.Length + 1, 150), sheet.Dimension.End.Column].AutoFitColumns(18, 65);
         }
         catch (Exception)
         {
@@ -415,6 +433,79 @@ public static class ExcelReport
             sheet.DefaultColWidth = 32;
         }
         sheet.Cells[sheet.Dimension.Address].Style.WrapText = true;
+        sheet.Row(1).Height = 36;
+        sheet.Tables[0].ShowFilter = true;
+    }
+
+    // Keep the observation row and its counts intact. A stable key identifies the full value
+    // even after either table has been sorted. The formula contains only workbook-defined names.
+    private static void ContinueLongText(ExcelPackage package, int limit)
+    {
+        ExcelWorksheet? chunks = null;
+        var index = 0;
+        var row = 1;
+        var number = 0;
+        foreach (var sheet in package.Workbook.Worksheets.ToArray())
+        {
+            var table = sheet.Tables.FirstOrDefault();
+            var header = table?.Address.Start.Row ?? 1;
+            var id = table?.Columns.FirstOrDefault(c => c.Name == "ID");
+            foreach (var cell in sheet.Cells)
+            {
+                if (cell.Value is not string text || (text.Length <= 32767 && text.AsSpan().Count('\n') <= 253))
+                    continue;
+                var key = $"Full text #{++number}";
+                var column = ExcelCellAddress.GetColumnLetter(cell.Start.Column);
+                var field = table == null ? column : sheet.Cells[header, cell.Start.Column].Text;
+                var finding = id == null ? null : sheet.Cells[cell.Start.Row, id.Position + 1].Value;
+                var part = 0;
+                foreach (var chunk in TextChunks(text))
+                {
+                    if (chunks == null || row > limit)
+                    {
+                        if (chunks != null)
+                        {
+                            WorkbookNavigation.Table(chunks, 1, row, 7, 1);
+                            chunks.Column(8).Width = 20;
+                            WorkbookNavigation.GoTo(chunks.Cells["H1"], WorkbookNavigation.Part("Long Text", index), "Next text sheet");
+                        }
+                        chunks = package.Workbook.Worksheets.Add(WorkbookNavigation.Part("Long Text", index++));
+                        chunks.TabColor = WorkbookNavigation.Navy;
+                        string[] labels = ["Key", "Worksheet", "Field", "ID", "Part", "Text", "Return"];
+                        int[] widths = [22, 27, 30, 24, 14, 95, 22];
+                        for (int i = 0; i < labels.Length; i++)
+                        {
+                            chunks.Cells[1, i + 1].Value = labels[i];
+                            chunks.Column(i + 1).Width = widths[i];
+                        }
+                        row = 1;
+                    }
+                    if (part == 0) WorkbookNavigation.GoTo(sheet.Cells[cell.Address], chunks.Name, key);
+                    chunks.Cells[++row, 2].Value = sheet.Name;
+                    chunks.Cells[row, 3].Value = field;
+                    chunks.Cells[row, 4].Value = finding;
+                    chunks.Cells[row, 5].Value = ++part;
+                    chunks.Cells[row, 6].Value = chunk;
+                    chunks.Row(row).Height = 280;
+                    WorkbookNavigation.Link(chunks.Cells[row, 7], sheet.Name, key, "Back to value", column);
+                }
+            }
+        }
+        if (chunks != null) WorkbookNavigation.Table(chunks, 1, row, 7, 1);
+    }
+
+    private static IEnumerable<string> TextChunks(string text)
+    {
+        for (int start = 0; start < text.Length;)
+        {
+            var end = start;
+            var lines = 1;
+            while (end < text.Length && end - start < 1024 && lines < 16)
+                if (text[end++] == '\n') lines++;
+            if (char.IsHighSurrogate(text[end - 1]) && end < text.Length && char.IsLowSurrogate(text[end])) end--;
+            yield return text[start..end];
+            start = end;
+        }
     }
 
     private static IEnumerable<LinkCountRow> CountLinks(IEnumerable<SnapshotLink> links, Func<SnapshotLink, string> key, Dictionary<string, SnapshotPage> pages, string direction)

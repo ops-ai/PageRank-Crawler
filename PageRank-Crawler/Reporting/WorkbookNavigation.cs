@@ -12,21 +12,20 @@ internal static class WorkbookNavigation
     internal static readonly Color Navy = Color.FromArgb(30, 61, 91);
     internal static readonly Color Amber = Color.FromArgb(143, 74, 10);
 
+    internal const int MaxDataRows = 1048576 - 4;
+    internal static string Part(string name, int index) => index == 0 ? name : $"{name} {index + 1}";
+
     // Use the ID on the current row, even if Excel sorts without rewriting formula references.
-    internal static void Link(ExcelRange cell, string sheetName, string findingId, string label)
+    internal static void Link(ExcelRange cell, string sheetName, string findingId, string label, string? targetColumn = null)
     {
-        static string IdColumn(string name) => name switch
-        {
-            Fix or Review => "F",
-            Evidence => "A",
-            _ => throw new ArgumentException($"Unknown finding sheet {name}")
-        };
+        static string IdColumn(string name) =>
+            name.StartsWith(Fix, StringComparison.Ordinal) || name.StartsWith(Review, StringComparison.Ordinal) ? "F" : "A";
 
         var source = IdColumn(cell.Worksheet.Name);
-        var target = IdColumn(sheetName);
+        var target = targetColumn ?? IdColumn(sheetName);
         cell.Worksheet.Cells[source + cell.Start.Row].Value = findingId;
         var match = $"MATCH(INDEX(${source}:${source},ROW()),'{sheetName}'!${target}:${target},0)";
-        cell.Formula = $"HYPERLINK(\"#'{sheetName}'!A\"&{match},\"{label.Replace("\"", "\"\"")}\")";
+        cell.Formula = $"HYPERLINK(\"#'{sheetName}'!{targetColumn ?? "A"}\"&{match},\"{label.Replace("\"", "\"\"")}\")";
         StyleLink(cell);
     }
 
@@ -64,6 +63,9 @@ internal static class WorkbookNavigation
         range.Style.VerticalAlignment = ExcelVerticalAlignment.Center;
         if (last > header)
         {
+            // Excel sorts cell values, leaving explicit row heights in place.
+            var height = Enumerable.Range(header + 1, last - header).Max(i => sheet.Row(i).Height);
+            for (int i = header + 1; i <= last; i++) sheet.Row(i).Height = height;
             var table = sheet.Tables.Add(range, null);
             table.TableStyle = TableStyles.Light9;
             table.ShowRowStripes = true;
@@ -72,8 +74,9 @@ internal static class WorkbookNavigation
     }
 
     // Called once after all conditional sheets exist. The worksheet order is the contents order.
-    internal static int Contents(ExcelWorksheet summary, ExcelWorksheets sheets)
+    internal static void Contents(ExcelWorksheet summary, ExcelWorksheets sheets)
     {
+        summary.InsertRow(3, ContentRows(sheets));
         var index = 0;
         foreach (var sheet in sheets)
         {
@@ -82,11 +85,12 @@ internal static class WorkbookNavigation
             GoTo(summary.Cells[row, 1 + index % 3], sheet.Name, sheet.Name);
             summary.Row(row).Height = 21;
             index++;
-            if (sheet.Name is Fix or Review or Evidence) continue;
+            if (sheet.Cells["D1"].Hyperlink != null) continue;
             var column = sheet.Dimension.End.Column + 1;
             sheet.Column(column).Width = 16;
             GoTo(sheet.Cells[1, column], Summary, "Contents");
         }
-        return 4 + (index + 2) / 3;
     }
+
+    internal static int ContentRows(ExcelWorksheets sheets) => (sheets.Count - 1 + 2) / 3;
 }
