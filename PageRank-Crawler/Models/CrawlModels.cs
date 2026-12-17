@@ -234,8 +234,20 @@ public sealed class GscHostTotal
     public double Impressions { get; set; }
 }
 
+public sealed class GscCsvExport
+{
+    // Null means absent. Zero means supplied without data rows.
+    public Dictionary<string, int?> FileRows { get; set; } = [];
+    public List<KeyValuePair<string, string>> Filters { get; set; } = [];
+
+    public string? Filter(string name) =>
+        Filters.FirstOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+}
+
 public sealed class GscSummary
 {
+    public GscCsvExport? Csv { get; set; }
+
     public bool? PropertyTotalsObserved { get; set; }
 
     public string Source { get; set; } = "";

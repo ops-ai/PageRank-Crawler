@@ -1,4 +1,7 @@
 using System.Net;
+using System.Text.Json;
+using OfficeOpenXml;
+using PageRank_Crawler.Reporting;
 using Microsoft.Extensions.Logging.Abstractions;
 using PageRank_Crawler.Configuration;
 using PageRank_Crawler.Crawling;
@@ -33,6 +36,147 @@ public class SearchConsoleCsvTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private void Export(string file, string contents) => File.WriteAllText(Path.Combine(_directory, file), contents);
+
+    private RunSnapshot Join()
+    {
+        var normalizer = new UrlNormalizer(new Uri("https://example.com/"));
+        var import = SearchConsoleCsvReader.Read(_directory);
+        var snapshot = new RunSnapshot
+        {
+            Host = "example.com",
+            StartUrl = "https://example.com/",
+            Gsc = GscInsights.KeepCrawledHosts(import, normalizer),
+            Pages = [new() { Url = "https://example.com/", Indexable = true, IndexablePageRank = 0.5, StatusCode = 200 }]
+        };
+        GscInsights.Apply(snapshot, import, new GscConfig { LowImpressionThreshold = 10, StrikingDistanceMinImpressions = 10 }, normalizer, []);
+        return JsonSerializer.Deserialize<RunSnapshot>(JsonSerializer.Serialize(snapshot))!;
+    }
+
+    private ExcelPackage Workbook(RunSnapshot snapshot)
+    {
+        var path = Path.Combine(_directory, "report.xlsx");
+        ExcelReport.Write(snapshot, path);
+        return new ExcelPackage(new FileInfo(path));
+    }
+
+    private static string Summary(ExcelWorksheets sheets, string label)
+    {
+        var sheet = sheets["Crawl Summary"];
+        return sheet.Cells[sheet.Cells.Single(cell => cell.Text == label).Start.Row, 2].Text;
+    }
+
+    [Fact]
+    public void Seven_files_keep_property_filters_breakdowns_and_host_totals_distinct_on_replay()
+    {
+        Export("Filters.csv", "Filter,Value\nSearch type,Web (text-based)\nDate,Last 3 months");
+        Export("Countries.csv", "Country,Clicks,Impressions,CTR,Position\nCanada,90,900,10%,2.2");
+        Export("Devices.csv", "Device,Clicks,Impressions,CTR,Position\nMobile,130,1900,6.84%,5");
+        Export("Search appearance.csv", "Search Appearance,Clicks,Impressions,CTR,Position");
+
+        var run = Join();
+        Assert.Equal(4, run.SearchBreakdowns.Count);
+        Assert.All(run.SearchBreakdowns, row => { Assert.Null(row.Page); Assert.Equal("web", row.SearchType); });
+        Assert.Equal(2, run.Gsc!.PageRows);
+        Assert.Equal(2, run.Gsc.OtherHosts.Count);
+        Assert.Equal(130, run.Gsc.Clicks);
+        Assert.Equal(1900, run.Gsc.Impressions);
+        Assert.All(run.Queries, query => Assert.Empty(query.Page));
+        Assert.Empty(run.QueryCoverage);
+        Assert.Empty(run.TitleMatch);
+        Assert.All(run.Pages, page => Assert.Null(page.LastObservedImpressionDate));
+        using var workbook = Workbook(run);
+        var sheets = workbook.Workbook.Worksheets;
+        Assert.Equal("Web (text-based)", Summary(sheets, "Search type"));
+        Assert.Equal("Last 3 months", Summary(sheets, "Date filter"));
+        Assert.Equal("2026-09-10 to 2026-09-11", Summary(sheets, "Period"));
+        Assert.Equal("Supplied, no rows", Summary(sheets, "Search appearance.csv"));
+        Assert.Equal("130", Summary(sheets, "Clicks, whole property"));
+        Assert.Equal("123", Summary(sheets, "Clicks on those URLs"));
+        Assert.Equal("1540", Summary(sheets, "Impressions on those URLs"));
+        Assert.Contains(sheets["GSC Queries"].Cells, c => c.Text == "Property");
+        Assert.Contains(sheets["Opportunities"].Cells, c => c.Text == "Property");
+        var breakdown = sheets["GSC Breakdown Sample"];
+        var row = breakdown.Cells.Single(c => c.Text == "Canada").Start.Row;
+        object Cell(string header) => breakdown.Cells[row, breakdown.Cells.Single(c => c.Text == header).Start.Column].Value;
+        Assert.Equal("country", Cell("Dimension"));
+        Assert.Equal("Property", Cell("Scope"));
+        Assert.Equal("Countries.csv", Cell("Source"));
+        Assert.Equal(0.1, Cell("Ctr"));
+        Assert.Equal(2.2, Cell("Position"));
+    }
+
+    [Fact]
+    public void Legacy_export_leaves_filters_unknown_and_optional_files_missing()
+    {
+        var run = Join();
+        Assert.All(run.SearchBreakdowns, r => Assert.Equal("export filter unspecified", r.SearchType));
+        using var book = Workbook(run);
+        Assert.Equal("Missing", Summary(book.Workbook.Worksheets, "Search appearance.csv"));
+        Assert.Equal("Missing", Summary(book.Workbook.Worksheets, "Filters.csv"));
+    }
+
+    [Fact]
+    public void Non_web_appearance_rows_are_not_totals_and_missing_metrics_stay_blank()
+    {
+        File.Delete(Path.Combine(_directory, "Chart.csv"));
+        Export("Filters.csv", "Filter,Value\nSearch type,Image\nDate,Last 7 days");
+        Export("Search appearance.csv", "Search Appearance,Clicks,Impressions\nProduct snippets,0,25");
+        var run = Join();
+        var entry = Assert.Single(run.SearchBreakdowns);
+        Assert.Equal("image", entry.SearchType);
+        Assert.Equal("Product snippets", entry.Key);
+        Assert.False(run.Gsc!.PropertyTotalsObserved);
+        using var book = Workbook(run);
+        var sheets = book.Workbook.Worksheets;
+        Assert.Equal("Last 7 days", Summary(sheets, "Date filter"));
+        Assert.DoesNotContain(sheets["Crawl Summary"].Cells, cell => cell.Text == "Clicks, whole property");
+        var breakdown = sheets["GSC Breakdown Sample"];
+        foreach (var header in new[] { "Ctr", "Position" })
+            Assert.Null(breakdown.Cells[2, breakdown.Cells.Single(c => c.Text == header).Start.Column].Value);
+    }
+
+    [Fact]
+    public void Only_measured_zero_is_a_low_impression_opportunity()
+    {
+        Assert.DoesNotContain(Join().Issues, i => i.Code == "high-pagerank-low-impressions");
+        Export("Pages.csv", "Top pages,Clicks,Impressions,CTR,Position\nhttps://example.com/,0,0,0%,0");
+        Assert.Contains(Join().Issues, i => i.Code == "high-pagerank-low-impressions");
+    }
+
+    [Fact]
+    public void Workbook_caps_sample_but_keeps_all_rows_and_measured_zero_chart_totals()
+    {
+        Export("Chart.csv", "Date,Clicks,Impressions\n2026-09-10,0,0");
+        Export("Countries.csv", "Country,Clicks,Impressions\n" +
+            string.Join('\n', Enumerable.Range(1, 10000).Select(i => $"Region {i},0,0")));
+        var run = Join();
+        Assert.True(run.Gsc!.PropertyTotalsObserved);
+        Assert.Equal(10001, run.SearchBreakdowns.Count);
+        using var book = Workbook(run);
+        var sheets = book.Workbook.Worksheets;
+        Assert.Equal(10001, sheets["GSC Breakdown Sample"].Dimension.End.Row); // header + sample
+        Assert.Equal("10000 rows", Summary(sheets, "Countries.csv"));
+        Assert.Equal("0", Summary(sheets, "Clicks, whole property"));
+        Assert.Equal("0", Summary(sheets, "Impressions, whole property"));
+    }
+
+    [Theory]
+    [InlineData("Chart.csv", "Date,Clicks,Impressions\n2026-09-10,1,5\n2026-09-10,3,10")]
+    [InlineData("Filters.csv", "Filter,Value\nSearch type,")]
+    [InlineData("Pages.csv", "Top pages,Clicks,Impressions,CTR,Position\ninvalid,10,25,40%,5")]
+    [InlineData("Chart.csv", "Date,Clicks,Impressions\n2026-09-10,,100")]
+    [InlineData("Chart.csv", "Date,Clicks,Impressions\nnot-a-date,2,100")]
+    [InlineData("Pages.csv", "Top pages,Clicks,Impressions,CTR,Position\nhttps://example.com/,0,NaN,0%,2")]
+    [InlineData("Devices.csv", "Device,Cost,Impressions\nDesktop,2,100")]
+    [InlineData("Countries.csv", "Country,Clicks,Impressions\nCanada,0,-1")]
+    [InlineData("Queries.csv", "Top queries,Clicks,Impressions,CTR,Position\nq,1,25,4%,bad")]
+    public void Invalid_export_is_identified_instead_of_manufacturing_observed_zero(string file, string csv)
+    {
+        Export(file, csv);
+        Assert.Contains(file, Assert.Throws<InvalidDataException>(() => SearchConsoleCsvReader.Read(_directory)).Message);
+    }
 
     [Fact]
     public void Reads_pages_queries_and_the_period_from_an_export()

@@ -38,7 +38,7 @@ public static class FindingBuilder
         foreach (var ((family, subject), issues) in groups)
         {
             var page = pages.GetValueOrDefault(issues[0].Url);
-            // GscInsights also emits this raw issue for pages without a performance row.
+            // Older snapshots can contain this raw issue for pages without a performance row.
             // Retain it in run.Issues for coverage, but require a measurement for review.
             if (family == "high-pagerank-low-impressions" && page?.HasSearchPerformanceRow != true)
                 continue;
@@ -222,7 +222,8 @@ public static class FindingBuilder
                     Subject = issue.Code is "query-missing-from-keywords" or "striking-distance" ? Term(issue) : issue.Url,
                     Source = run.Gsc is { } gsc ? $"Search Console {gsc.Source} {gsc.StartDate}–{gsc.EndDate}" : "Search Console",
                     ObservedAt = null,
-                    Limit = page?.HasSearchPerformanceRow != true ? "No verified page performance row." : ""
+                    Limit = url == null ? "Property query without a paired page."
+                        : page?.HasSearchPerformanceRow != true ? "No verified page performance row." : ""
                 };
             default:
                 return row;

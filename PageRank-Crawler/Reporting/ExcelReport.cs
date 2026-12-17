@@ -163,7 +163,11 @@ public static class ExcelReport
 
         if (snapshot.GscImported)
         {
-            AddRows("GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(ReferenceSheets.SampleLimit));
+            AddRows("GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(ReferenceSheets.SampleLimit).Select(row => new
+            {
+                row.SearchType, row.Dimension, row.Key, row.Page, row.Clicks, row.Impressions, row.Ctr, row.Position,
+                Scope = SearchScope(row.Page), Source = row.Source ?? snapshot.Gsc?.Source
+            }));
             AddRows("Query Coverage Sample", snapshot.QueryCoverage.Take(ReferenceSheets.SampleLimit).Select(q => new
             {
                 q.Page, q.Query, q.Impressions, q.DistinctQueryTerms, q.TitleFraction, q.DescriptionFraction, q.CombinedFraction,
@@ -174,10 +178,17 @@ public static class ExcelReport
             AddRows("GSC Pages", snapshot.Pages.Where(page => HasPerformance(page) ||
                 page.CoverageState.Length > 0 || page.IndexVerdict.Length > 0 || page.GoogleCanonical.Length > 0 ||
                 page.LastCrawlTime.Length > 0 || page.InspectedAt != null).Select(GscPageRow.From));
-            AddRows("GSC Queries", snapshot.Queries.Select(query => new GscQuerySheetRow { Query = query.Query, Page = query.Page, Clicks = query.Clicks, Impressions = query.Impressions, Ctr = query.Ctr, Position = query.Position }));
+            AddRows("GSC Queries", snapshot.Queries.Select(query => new
+            {
+                query.Query, query.Page, query.Clicks, query.Impressions, query.Ctr, query.Position,
+                Scope = SearchScope(query.Page), Source = snapshot.Gsc?.Csv != null ? "Queries.csv" : snapshot.Gsc?.Source
+            }));
             AddRows("Opportunities", issues.Where(issue => issue.Code is "high-pagerank-low-impressions"
                 or "striking-distance" or "indexable-not-indexed" or "google-canonical-mismatch"
-                or "query-missing-from-keywords" or "gsc-page-not-crawled"));
+                or "query-missing-from-keywords" or "gsc-page-not-crawled").Select(issue => new
+            {
+                issue.Code, issue.Url, issue.Detail, issue.Priority, issue.ID, issue.Decision, Scope = SearchScope(issue.Url)
+            }));
         }
 
         ReferenceSheets.Write(package, snapshot);
@@ -320,6 +331,19 @@ public static class ExcelReport
             if (gsc != null)
             {
                 Line("Source", gsc.Source.Length > 0 ? gsc.Source : "Unknown");
+                if (gsc.Csv is { } csv)
+                {
+                    Line("Search type", csv.Filter("Search type") ?? "Unspecified");
+                    Line("Date filter", csv.Filter("Date") ?? "Unspecified");
+                    foreach (var filter in csv.Filters.Where(f => !f.Key.Equals("Search type", StringComparison.OrdinalIgnoreCase)
+                        && !f.Key.Equals("Date", StringComparison.OrdinalIgnoreCase)))
+                        Line($"Export filter · {filter.Key}", filter.Value);
+                    Note("Manual export. File counts are before host filtering. The period and property totals come from Chart.csv under the export filters.");
+                    foreach (var (file, count) in csv.FileRows)
+                        Line(file, count switch { null => "Missing", 0 => "Supplied, no rows", 1 => "1 row", _ => $"{count} rows" });
+                    Line("Page rows kept for crawled hosts", gsc.PageRows);
+                    Note("Queries, dates, countries, devices and search appearances describe the property. Do not add these breakdowns together or assign them to pages.");
+                }
                 if (gsc.StartDate.Length > 0)
                     Line("Period", $"{gsc.StartDate} to {gsc.EndDate}");
                 if (gsc.PropertyTotalsObserved == true || gsc.Impressions > 0 || gsc.Clicks > 0)
@@ -327,12 +351,14 @@ public static class ExcelReport
                     Line("Clicks, whole property", gsc.Clicks);
                     Line("Impressions, whole property", gsc.Impressions);
                 }
+                else Note("Property totals are unavailable for this import.");
             }
 
             else Note("The saved import lacks source and period details.");
             var joined = snapshot.Pages.Where(page => page.Impressions > 0 || page.Clicks > 0).ToList();
             Line($"URLs on {snapshot.Host} with impressions", joined.Count);
-            Line("Clicks on those URLs", ClickTotal(joined));
+            Line("Clicks on those URLs", MetricTotal(joined, page => page.Clicks));
+            Line("Impressions on those URLs", MetricTotal(joined, page => page.Impressions));
             Line("Verified page performance rows", snapshot.Pages.Count(p => p.HasSearchPerformanceRow == true));
             Note("Blank performance cells are unmeasured. A recorded zero requires a verified performance row. Legacy nonzero values retain their original scope.");
             Line("Query rows", snapshot.Queries.Count);
@@ -342,7 +368,7 @@ public static class ExcelReport
                 var gone = unreached.Where(page => page.StatusCode >= 400).ToList();
                 Line("URLs Google shows that the crawl did not reach", unreached.Count);
                 Line("Of those, now returning an error", gone.Count);
-                Line("Clicks on the URLs returning an error", ClickTotal(gone));
+                Line("Clicks on the URLs returning an error", MetricTotal(gone, page => page.Clicks));
             }
 
             if (gsc != null)
@@ -350,7 +376,7 @@ public static class ExcelReport
                 foreach (var host in gsc.OtherHosts)
                     Line($"Left out: {host.Host}", $"{host.Urls} URLs, {host.Clicks:#,0} clicks");
                 if (gsc.OtherHosts.Count > 0)
-                    Note("The crawl covered one host, so URLs that Search Console reports on other hosts are not in this workbook.");
+                    Note("Page metrics exclude hosts outside the crawl. Property totals and property-level queries retain the original scope.");
                 if (!gsc.QueriesHavePages)
                     Note("This source lists queries without the page that ranked, so query rows have no URL.");
                 if (!gsc.HasInspections)
@@ -675,9 +701,11 @@ public static class ExcelReport
         public int StatusCode { get; set; }
     }
 
-    private static object ClickTotal(List<SnapshotPage> pages) =>
-        pages.Count > 0 && pages.All(p => PerformanceValue(p, p.Clicks).HasValue)
-            ? pages.Sum(p => p.Clicks) : "Unavailable";
+    private static string SearchScope(string? page) => string.IsNullOrWhiteSpace(page) ? "Property" : "Page";
+
+    private static object MetricTotal(List<SnapshotPage> pages, Func<SnapshotPage, double> metric) =>
+        pages.Count > 0 && pages.All(p => PerformanceValue(p, metric(p)).HasValue)
+            ? pages.Sum(metric) : "Unavailable";
 
     internal static double? PerformanceValue(SnapshotPage page, double value) =>
         page.HasSearchPerformanceRow == true || value != 0 ? value : null;
@@ -831,15 +859,5 @@ public static class ExcelReport
             LastObservedImpressionDate = page.LastObservedImpressionDate,
             LastCrawlTime = page.LastCrawlTime
         };
-    }
-
-    private sealed class GscQuerySheetRow
-    {
-        public string Query { get; set; } = "";
-        public string Page { get; set; } = "";
-        public double Clicks { get; set; }
-        public double Impressions { get; set; }
-        public double Ctr { get; set; }
-        public double Position { get; set; }
     }
 }

@@ -36,6 +36,7 @@ public sealed class GscInspection
 
 public sealed class GscImport
 {
+    public GscCsvExport? Csv { get; set; }
     public List<Visibility.SearchSlice> VisibilitySlices { get; set; } = [];
     public List<SearchBreakdown> Breakdowns { get; set; } = [];
 
@@ -79,6 +80,7 @@ public static class GscInsights
         {
             PropertyTotalsObserved = import.Breakdowns.Any(b => b.Page == null && b.Dimension == "date") || import.TotalImpressions > 0 || import.TotalClicks > 0,
             Source = import.Source,
+            Csv = import.Csv,
             StartDate = import.StartDate,
             EndDate = import.EndDate,
             Clicks = import.TotalClicks,
@@ -186,7 +188,8 @@ public static class GscInsights
     {
         var indexableRanks = snapshot.Pages.Where(page => page.Indexable).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
         var highRank = indexableRanks.Count == 0 ? double.MaxValue : indexableRanks[Math.Clamp((int)Math.Ceiling(indexableRanks.Count * 0.8) - 1, 0, indexableRanks.Count - 1)];
-        foreach (var page in snapshot.Pages.Where(page => page.Indexable && page.IndexablePageRank >= highRank && page.Impressions < config.LowImpressionThreshold))
+        foreach (var page in snapshot.Pages.Where(page => page.Indexable && page.HasSearchPerformanceRow == true &&
+            page.IndexablePageRank >= highRank && page.Impressions < config.LowImpressionThreshold))
             yield return new Issue { Code = "high-pagerank-low-impressions", Url = page.Url, Detail = $"Indexable PageRank {page.IndexablePageRank:0.0000} with {page.Impressions:0} impressions" };
 
         var keywordSet = keywords.Select(keyword => keyword.Trim().ToLowerInvariant()).Where(keyword => keyword.Length > 0).ToHashSet(StringComparer.Ordinal);

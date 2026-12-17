@@ -136,7 +136,12 @@ public sealed record SectionSample(string Id, int Level, string Heading, string 
 public sealed record CrawlLimits(int MaxPages, int MaxDepth, int MaxPerPattern, int PerDocumentSample, bool DesktopComparison, bool NetworkIdentity);
 
 public sealed record SearchBreakdown(
-    string SearchType, string Dimension, string Key, string? Page, double Clicks, double Impressions);
+    string SearchType, string Dimension, string Key, string? Page, double Clicks, double Impressions)
+{
+    public string? Source { get; init; }
+    public double? Ctr { get; init; }
+    public double? Position { get; init; }
+}
 
 public sealed record QueryCoverage(string Page, string Query, int DistinctQueryTerms,
     int TitleMatches, int DescriptionMatches, int UrlMatches, int CombinedMatches, double Impressions)
