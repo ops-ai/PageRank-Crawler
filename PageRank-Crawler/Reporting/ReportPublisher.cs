@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using PageRank_Crawler.Models;
+using PageRank_Crawler.Configuration;
 
 namespace PageRank_Crawler.Reporting;
 
@@ -20,14 +21,14 @@ internal static class ReportPublisher
     }
 
     internal static Task SaveAndPublishAsync(RunSnapshot run, string runsRoot, string runDirectory,
-        string? inventory, ILogger logger, CancellationToken cancellationToken, string? original = null) =>
+        ReportOptions report, ILogger logger, CancellationToken cancellationToken, string? original = null) =>
         Task.Run(() => Serialized(run, cancellationToken, () =>
         {
             var input = Path.Combine(runDirectory, "snapshot.json");
             var current = Path.GetFullPath($"{run.Host}.xlsx");
             var archive = Path.Combine(runDirectory, $"{run.Host}.xlsx");
             var alias = Path.Combine(runsRoot, run.Host, "latest.json");
-            Protect(inventory, [input, alias]);
+            Protect(report.Inventory, [input, alias]);
 
             if (original != null)
                 CheckVersion(input, original);
@@ -42,8 +43,8 @@ internal static class ReportPublisher
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                Protect(inventory, [current, archive]);
-                var inputs = NeighborhoodInputs.Load(inventory);
+                Protect(report.Inventory, [current, archive]);
+                var inputs = NeighborhoodInputs.Load(report.Inventory, report.Mode);
                 PublishLocked(run, runsRoot, inputs, updateLatest ? [current, archive] : [archive], cancellationToken);
                 if (updateLatest)
                     logger.LogInformation("Wrote {Report} and {Archive}", current, archive);
@@ -52,20 +53,20 @@ internal static class ReportPublisher
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Workbook publication {Outcome}. Snapshot saved. Replay with report \"{Snapshot}\" \"{Report}\"",
-                    ex is OperationCanceledException ? "cancelled" : "failed", input, archive);
+                logger.LogError(ex, "Workbook publication {Outcome}. Snapshot saved. Replay with report \"{Snapshot}\" \"{Report}\" {Options}",
+                    ex is OperationCanceledException ? "cancelled" : "failed", input, archive, report.ReplayFlags);
                 throw;
             }
         }), cancellationToken);
 
-    internal static void Replay(string input, string output, string? inventory, string configuredRoot,
+    internal static void Replay(string input, string output, ReportOptions report, string configuredRoot,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!string.Equals(Path.GetExtension(output), ".xlsx", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Choose an .xlsx output path.");
         Protect(input, [output]);
-        Protect(inventory, [output]);
+        Protect(report.Inventory, [output]);
         var run = RunSnapshotStore.Load(input);
         // A capture can come from a separate runs tree, e.g. an offline review.
         var parent = Directory.GetParent(input);
@@ -73,7 +74,7 @@ internal static class ReportPublisher
         var root = hostDirectory?.Name.Equals(Host(run), StringComparison.OrdinalIgnoreCase) == true
             ? hostDirectory.Parent?.FullName ?? configuredRoot : configuredRoot;
         Serialized(run, cancellationToken, () =>
-            PublishLocked(run, root, NeighborhoodInputs.Load(inventory), [output], cancellationToken, configuredRoot));
+            PublishLocked(run, root, NeighborhoodInputs.Load(report.Inventory, report.Mode), [output], cancellationToken, configuredRoot));
     }
 
     // Two paths are supplied in current, archive order. Commit the shared path last.

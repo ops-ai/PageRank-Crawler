@@ -10,9 +10,11 @@ namespace PageRank_Crawler.Commands;
 
 public static class CrawlCommand
 {
-    public static async Task RunAsync(AppConfig config, ILogger logger, string url, CancellationToken cancellationToken = default)
+    public static async Task RunAsync(AppConfig config, ILogger logger, string url, CancellationToken cancellationToken = default,
+        string[]? options = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var report = ReportOptions.Parse(config.Crawl, options ?? []);
         var start = new Uri(url);
         var runDirectory = Path.Combine(RunsRoot(config), start.Host, DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss"));
         Directory.CreateDirectory(runDirectory);
@@ -77,7 +79,7 @@ public static class CrawlCommand
         }
 
         await ReportPublisher.SaveAndPublishAsync(snapshot, RunsRoot(config), runDirectory,
-            config.Crawl.NeighborhoodFile, logger, cancellationToken).ConfigureAwait(false);
+            report, logger, cancellationToken).ConfigureAwait(false);
         foreach (var group in snapshot.Issues.GroupBy(issue => issue.Code).OrderByDescending(group => group.Count()))
             logger.LogInformation("{Count} {Code}", group.Count(), group.Key);
     }

@@ -78,7 +78,7 @@ dotnet run --project PageRank-Crawler -- diff
 dotnet run --project PageRank-Crawler -- whatif edits.csv
 ```
 
-Use `report <snapshot.json> <output.xlsx> [--neighborhoods <file>]` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and reads only saved data and any local neighborhood file.
+Use `report <snapshot.json> <output.xlsx> [--locations off|cities|neighborhoods] [--neighborhoods <file>]` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and reads only saved data and any local neighborhood file.
 
 A crawl saves the snapshot before publishing two matching workbooks. A Search Console refresh updates that same run, including its saved snapshot. A late older crawl updates its own archive only. Replay writes one workbook and uses earlier same-host snapshots from the capture's runs tree when available. Edits made inside Excel are lost on regeneration. Keep manual choices in the neighborhood JSON and save any annotated workbook separately.
 
@@ -99,9 +99,28 @@ add,https://example.com/about,https://example.com/locations/dallas
 remove,https://example.com/locations/dallas,https://example.com/locations/dallas?page=2
 ```
 
+### Choose location planning at runtime
+
+Append `--locations` to `crawl <url>`, the bare URL shortcut, `gsc` (including CSV imports) or `report`. The choice applies to that invocation. Use the same flag when refreshing a workbook, or set `Crawl:LocationMode` in appsettings.local.json or `PAGERANK_Crawl__LocationMode` in the environment. A command-line choice takes precedence. Crawl Summary records the mode.
+
+| Mode | Workbook behavior |
+| --- | --- |
+| `off` | Omits location planning sheets and skips the neighborhood input file. SEO findings, PageRank, saved visibility evidence and closure checks for broken links are retained. |
+| `cities` | Cities and City Locations group all eligible physical branches by structured locality, region and country code. The planner checks existing directory links and flags gaps for review. No landmark, coordinates, distance limit or three-store cap is needed. Inspect Store Coverage for excluded addresses and ambiguous records. |
+| `neighborhoods` | Requires a named inventory file. Neighborhoods and Nearby Stores rank destinations by distance from the supplied points. The current demand check looks for English car wash queries. |
+
+```sh
+dotnet run --project PageRank-Crawler -- crawl https://example.com --locations cities
+dotnet run --project PageRank-Crawler -- gsc --csv export --locations cities
+dotnet run --project PageRank-Crawler -- report snapshot.json general.xlsx --locations off
+dotnet run --project PageRank-Crawler -- report snapshot.json local.xlsx --locations neighborhoods --neighborhoods neighborhoods.json
+```
+
+Without a mode or inventory, CLI location planning is off. Setting `Crawl:NeighborhoodFile` with no mode preserves neighborhood reporting. The existing `--neighborhoods <file>` option also selects neighborhood mode and overrides both defaults. Do not combine it with `--locations cities` or `--locations off`. City and off modes ignore the configured neighborhood file, including its optional store records. Owner and visibility evidence already in the capture is still available.
+
 ### Store coverage and neighborhood inputs
 
-Set `Crawl:NeighborhoodFile` or override it for replay with `--neighborhoods neighborhoods.json`. Edit and keep that local file between exports. Replay reads it without live geocoding and leaves it unchanged. Missing optional data appears in Crawl Summary. A malformed explicit file stops export before the report is replaced.
+Set `Crawl:NeighborhoodFile` or pass `--neighborhoods neighborhoods.json`. Edit and keep that local file between exports. Replay reads it without live geocoding and leaves it unchanged. Missing optional data appears in Crawl Summary. A malformed explicit file stops export before the report is replaced.
 
 ```json
 {
@@ -121,7 +140,7 @@ Set `Crawl:NeighborhoodFile` or override it for replay with `--neighborhoods nei
 - Each optional `stores` entry requires unique `locationId` and `url`, plus `brandId`, `address`, boolean `active`, `observedAt` (ISO timestamp with UTC offset) and `source`. Use the same stable store IDs as the captured owner and visibility records.
 - Each optional `localEvidence` entry requires a known `areaId`, `source`, `asOf` (ISO date), `difference` (a verified useful local detail) and proposed `parentUrl`. Supply one record per area. Store and parent URLs must be normalized absolute HTTP(S) URLs on the snapshot host without credentials, sensitive parameters or fragments.
 
-**Store Coverage** uses the snapshot's owner, location, address and locationGeo study records, the optional store inventory and dated visibility check 2. It joins by store ID or canonical URL, counts a physical site once and lists excluded pages separately. Without independent inventory, crawl-only coverage can miss stores. The publisher business name is the fallback brand label. A candidate needs an internal, indexable, self-canonical HTTP 200 page with one valid coordinate pair. Review missing pages, directories, conflicts, inactive sites, closures and coming-soon headings before publication. Eligibility alone cannot confirm operating status.
+**Store Coverage** uses the snapshot's owner, location, address and locationGeo study records, the optional store inventory and dated visibility check 2. It joins by store ID or canonical URL, counts a physical site once and lists excluded pages separately. Without independent inventory, crawl-only coverage can miss stores. The publisher business name is the fallback brand label. A candidate needs an internal, indexable, self-canonical HTTP 200 page. Neighborhood mode also requires one valid coordinate pair. Review missing pages, directories, conflicts, inactive sites, closures and coming-soon headings before publication. Eligibility alone cannot confirm operating status.
 
 ## Search Console
 
@@ -179,14 +198,14 @@ The first four tabs are **Fix First**, **Needs Review**, **Affected Pages** and 
 | Section | Sheets and availability |
 | --- | --- |
 | Decisions | Finding History and Issue Detail accompany the four opening tabs. |
-| Locations | Store Coverage when there are sites or exclusions. Neighborhoods and Nearby Stores for discovered or selected places. Neighborhood Queries when query rows match. |
+| Locations | Off omits these sheets. Cities and City Locations for city mode. Store Coverage when planning is enabled and there are sites or exclusions. Neighborhoods and Nearby Stores for discovered or selected places. Neighborhood Queries when query rows match. |
 | Crawl | PageRank, Page Stats, Raw vs Rendered, Robots Blocked, Redirects & Canonicals, Orphan Pages, Crawl Traps, Near Duplicates and Structured Data. Captures with the evidence catalog also have Crawl Evidence and Content. |
 | Links and keywords | Internal Links, Link Detail, Keyword Coverage and Keyword Targeting. Link Suggestions appears when suggestions exist. |
 | Search Console | GSC Pages, GSC Queries, Opportunities, Title Match, GSC Breakdown Sample and Query Coverage Sample after import. Each sample shows at most 10,000 rows. |
 | Visibility and imports | Visibility and Visibility Findings for saved checks. Data Sources for optional import mappings. Supplied files enable Registry Events, CrUX Observations and Merchant Offers. CrUX and merchant rows are capped at the first 10,000 per sheet. |
 | Measurements | Field Reference for saved catalogs. Measurement Samples shows up to 12 retained values per metric, even when several definitions share that metric. Check the units, total observations and original capture limits before interpreting a sample. |
 
-Neighborhoods combines automatic matches with editor selections. Distances are straight-line miles. The search starts at two miles and expands to the third eligible physical store or five miles, whichever comes first. Check shortfalls, holds, shared destinations, local evidence and demand before creating a page. Unknown demand means there is insufficient search evidence.
+Neighborhoods starts with the supplied geographic inventory. It automatically includes imported points within five miles of an eligible location and retains manual entries and selected IDs even with no eligible locations. It does not generate place names from a crawl. Distances are straight-line miles. The search starts at two miles and expands to the third eligible physical store or five miles, whichever comes first. Check shortfalls, holds, shared destinations, local evidence and demand before creating a page. Unknown demand means there is insufficient search evidence.
 
 Large work lists, supporting tables and history continue on numbered tabs after 1,048,572 data rows. A decision links to the first sheet containing its evidence. Follow **Next evidence** and filter by the same ID on subsequent sheets. For neighborhoods, the decision links to the first store sheet and the first query sheet for each available scope. Use **Next sheet** or **Previous sheet** and filter by area ID and scope to see the remaining evidence.
 

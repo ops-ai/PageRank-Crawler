@@ -45,7 +45,7 @@ public static class Program
             var config = ConfigLoader.Load();
             if (args[0].StartsWith("http://", StringComparison.OrdinalIgnoreCase) || args[0].StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
-                await CrawlCommand.RunAsync(config, logger, args[0], cancellationToken).ConfigureAwait(false);
+                await CrawlCommand.RunAsync(config, logger, args[0], cancellationToken, args[1..]).ConfigureAwait(false);
                 return 0;
             }
 
@@ -54,7 +54,7 @@ public static class Program
                 case "crawl":
                     if (args.Length < 2)
                         throw new InvalidOperationException("crawl needs a start URL.");
-                    await CrawlCommand.RunAsync(config, logger, args[1], cancellationToken).ConfigureAwait(false);
+                    await CrawlCommand.RunAsync(config, logger, args[1], cancellationToken, args[2..]).ConfigureAwait(false);
                     return 0;
                 case "gsc":
                     await GscCommand.RunAsync(config, logger, args.Skip(1).ToArray(), cancellationToken).ConfigureAwait(false);
@@ -79,7 +79,7 @@ public static class Program
         {
             if (args is ["report", var input, var output, ..])
             {
-                var options = args.Length == 5 ? $" --neighborhoods \"{args[4]}\"" : "";
+                var options = string.Concat(args.Skip(3).Select((arg, i) => i % 2 == 0 ? $" {arg}" : $" \"{arg}\""));
                 logger.LogWarning("Workbook replay cancelled. Retry with report \"{Snapshot}\" \"{Report}\"{Options}", input, output, options);
             }
             else
@@ -105,6 +105,12 @@ public static class Program
               report <snapshot.json> <output.xlsx>  Rebuild a workbook offline from a saved crawl
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
               whatif <file>   Recompute indexable PageRank after link edits in a CSV
+
+            Workbook options for crawl, <url>, gsc and report:
+              --locations off|cities|neighborhoods   Choose location planning for this run.
+              --neighborhoods <file>                 Supply named points and select neighborhoods.
+            Cities use structured addresses. Without a mode or file, location planning is off.
+            Configure defaults with Crawl:LocationMode and Crawl:NeighborhoodFile.
 
             Configuration is read from appsettings.json. Override with appsettings.local.json
             or environment variables such as PAGERANK_Neo4j__Password and PAGERANK_Crawl__MaxPages.

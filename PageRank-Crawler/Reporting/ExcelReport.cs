@@ -1,6 +1,7 @@
 using OfficeOpenXml;
 using OfficeOpenXml.Table;
 using PageRank_Crawler.Analysis;
+using PageRank_Crawler.Configuration;
 using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Reporting;
@@ -95,13 +96,18 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         var findings = FindingBuilder.Build(snapshot);
-        var sites = StoreCoverage.Build(snapshot, inputs);
+        // Even without planning tabs, link repairs must respect known closures and conflicting identities.
+        var sites = StoreCoverage.Build(snapshot, inputs, cities: inputs.Mode == LocationMode.Cities);
         var ranked = FindingPriority.Rank(snapshot, findings, sites);
         var destinations = ActionSheets.Write(package, ranked, limit);
         PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
-        NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites), limit);
-        StoreCoverage.Write(package, sites, limit);
+        if (inputs.Mode == LocationMode.Cities)
+            CitySheets.Write(package, snapshot, sites, limit);
+        else if (inputs.Mode == LocationMode.Neighborhoods)
+            NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites), limit);
+        if (inputs.Mode != LocationMode.Off)
+            StoreCoverage.Write(package, sites, limit);
         HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []), destinations, limit);
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
@@ -298,8 +304,12 @@ public static class ExcelReport
         if (snapshot.Visibility != null)
             Line("Visibility observations", snapshot.Visibility.Findings.Count);
         else Note("Visibility check coverage is unavailable for this snapshot.");
-        if (inputs.Areas.Count == 0) Note("No neighborhood inventory supplied. Geographic discovery is unavailable.");
-        if (inputs.Stores.Count == 0 && !snapshot.Pages.Any(p => p.Study.Any(r => r.Kind == "owner")))
+        Line("Location planning", inputs.Mode.ToString());
+        if (inputs.Mode == LocationMode.Neighborhoods && inputs.Areas.Count == 0)
+            Note("No neighborhood inventory supplied. Geographic discovery is unavailable.");
+        if (inputs.Mode == LocationMode.Cities)
+            Note("Cities use structured address locality, region and country. Distances and municipal boundaries are not inferred.");
+        if (inputs.Mode != LocationMode.Off && inputs.Stores.Count == 0 && !snapshot.Pages.Any(p => p.Study.Any(r => r.Kind == "owner")))
             Note("Store coverage uses crawl evidence only, plus any saved visibility checks. No independent store inventory supplied.");
         if (snapshot.OptionalImports == null) Note("Optional import coverage is unavailable for this snapshot.");
         if (snapshot.GscImported)

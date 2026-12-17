@@ -37,7 +37,8 @@ public sealed class ReportPublisherTests : IDisposable
     }
 
     private Task Save(RunSnapshot run, string stamp, string? inventory = null) =>
-        ReportPublisher.SaveAndPublishAsync(run, _root.FullName, Folder(stamp), inventory, NullLogger.Instance, default);
+        ReportPublisher.SaveAndPublishAsync(run, _root.FullName, Folder(stamp),
+            new(LocationMode.Neighborhoods, inventory), NullLogger.Instance, default);
 
     private static (string Id, string Reach, string Status) Read(string path)
     {
@@ -60,12 +61,14 @@ public sealed class ReportPublisherTests : IDisposable
         var stale = Path.Combine(_root.FullName, "pre-import.json");
         File.Copy(Capture(First), stale);
 
-        foreach (var clicks in new[] { 17, 31 })
+        foreach (var (clicks, mode) in new[] { (17, "cities"), (31, "off") })
         {
             File.WriteAllText(Path.Combine(_root.FullName, "Pages.csv"),
                 $"Top pages,Clicks,Impressions,CTR,Position\nhttps://{_host}/login,{clicks},100,17%,3\n");
-            await GscCommand.RunAsync(Config, NullLogger.Instance, ["--csv", _root.FullName], default);
+            await GscCommand.RunAsync(Config, NullLogger.Instance, ["--csv", _root.FullName, "--locations", mode], default);
             Assert.Equal(File.ReadAllBytes(first), File.ReadAllBytes(second));
+            using (var book = new ExcelPackage(new FileInfo(first)))
+                Assert.Equal(mode == "cities", book.Workbook.Worksheets.Any(s => s.Name == "Cities"));
             var after = Read(second);
             Assert.Equal(before.Id, after.Id);
             Assert.Contains($"{clicks} clicks", after.Reach);
@@ -135,7 +138,7 @@ public sealed class ReportPublisherTests : IDisposable
             run.Pages[0].Clicks = clicks;
             try
             {
-                await ReportPublisher.SaveAndPublishAsync(run, _root.FullName, Folder(First), null,
+                await ReportPublisher.SaveAndPublishAsync(run, _root.FullName, Folder(First), new(LocationMode.Off),
                     NullLogger.Instance, default, original);
                 return true;
             }

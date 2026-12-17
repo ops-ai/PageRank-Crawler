@@ -13,13 +13,8 @@ public static class GscCommand
     public static async Task RunAsync(AppConfig config, ILogger logger, string[] args, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string? csvDirectory = null;
-        if (args.Length > 0)
-        {
-            if (args[0] != "--csv" || args.Length < 2)
-                throw new InvalidOperationException("gsc takes no arguments, or --csv <folder> with a Search Console export.");
-            csvDirectory = Path.GetFullPath(args[1]);
-        }
+        var report = ReportOptions.Parse(config.Crawl, args, allowCsv: true);
+        var csvDirectory = report.Csv == null ? null : Path.GetFullPath(report.Csv);
 
         var latest = RunSnapshotStore.Latest(CrawlCommand.RunsRoot(config), null)
             ?? throw new InvalidOperationException("No crawl snapshot was found. Run a crawl before importing Search Console data.");
@@ -62,6 +57,6 @@ public static class GscCommand
 
         var runDirectory = Path.GetDirectoryName(latest) ?? CrawlCommand.RunsRoot(config);
         await ReportPublisher.SaveAndPublishAsync(snapshot, CrawlCommand.RunsRoot(config), runDirectory,
-            config.Crawl.NeighborhoodFile, logger, cancellationToken, original).ConfigureAwait(false);
+            report, logger, cancellationToken, original).ConfigureAwait(false);
     }
 }

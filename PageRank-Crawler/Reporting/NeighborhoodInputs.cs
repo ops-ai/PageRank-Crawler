@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PageRank_Crawler.Crawling;
+using PageRank_Crawler.Configuration;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Evidence;
 
@@ -22,6 +23,7 @@ internal sealed record LocalEvidence(string AreaId, string Source, DateOnly AsOf
 
 internal sealed class NeighborhoodInputs
 {
+    internal LocationMode Mode { get; init; } = LocationMode.Neighborhoods;
     internal IReadOnlyList<NeighborhoodArea> Areas { get; init; } = [];
     internal IReadOnlyList<InventoryStore> Stores { get; init; } = [];
     internal IReadOnlyList<LocalEvidence> LocalEvidence { get; init; } = [];
@@ -36,9 +38,9 @@ internal sealed class NeighborhoodInputs
         public List<LocalEvidence> LocalEvidence { get; init; } = [];
     }
 
-    internal static NeighborhoodInputs Load(string? path)
+    internal static NeighborhoodInputs Load(string? path, LocationMode mode = LocationMode.Neighborhoods)
     {
-        if (string.IsNullOrWhiteSpace(path)) return new();
+        if (mode != LocationMode.Neighborhoods || string.IsNullOrWhiteSpace(path)) return new() { Mode = mode };
         using var stream = File.OpenRead(path);
         Inventory file;
         try
