@@ -81,6 +81,7 @@ public static class ExcelReport
         ActionSheets.Write(package, FindingPriority.Rank(snapshot, findings));
         var summary = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
         var sites = StoreCoverage.Build(snapshot, inputs);
+        NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites));
         StoreCoverage.Write(package, sites);
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
