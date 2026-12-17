@@ -72,7 +72,8 @@ public static class ExcelReport
         using var package = new ExcelPackage(stream);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
-        AddSummary(package, snapshot);
+        ActionSheets.Write(package, FindingPriority.Rank(snapshot, FindingBuilder.Build(snapshot)));
+        var summary = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
         if (snapshot.Visibility is { } visibility)
         {
             var counts = visibility.Findings.ToLookup(f => f.Check);
@@ -175,6 +176,7 @@ public static class ExcelReport
             Add(package, "Opportunities", snapshot.Issues.Where(issue => issue.Code is "high-pagerank-low-impressions" or "striking-distance" or "indexable-not-indexed" or "google-canonical-mismatch" or "query-missing-from-keywords" or "gsc-page-not-crawled").Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
         }
 
+        AddSummary(package, summary, snapshot);
         package.Save();
     }
 
@@ -208,31 +210,37 @@ public static class ExcelReport
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");
     }
 
-    private static void AddSummary(ExcelPackage package, RunSnapshot snapshot)
+    private static void AddSummary(ExcelPackage package, ExcelWorksheet sheet, RunSnapshot snapshot)
     {
-        var sheet = package.Workbook.Worksheets.Add("Summary");
+        sheet.TabColor = WorkbookNavigation.Navy;
+        sheet.View.ShowGridLines = false;
         sheet.Column(1).Width = 40;
         sheet.Column(2).Width = 34;
-        sheet.Column(3).Width = 70;
-        sheet.Column(4).Width = 70;
+        sheet.Column(3).Width = 46;
+        sheet.Column(4).Width = 46;
         sheet.Column(3).Style.WrapText = true;
         sheet.Column(4).Style.WrapText = true;
 
-        var row = 1;
-        sheet.Cells[row, 1].Value = $"{snapshot.Host}: crawl and Search Console summary";
-        sheet.Cells[row, 1].Style.Font.Bold = true;
-        sheet.Cells[row, 1].Style.Font.Size = 14;
-        row += 2;
+        sheet.Cells["A1:C1"].Merge = true;
+        sheet.Cells["A1"].Value = $"{snapshot.Host} · Crawl Summary";
+        WorkbookNavigation.Heading(sheet.Cells["A1:C1"], sheet.TabColor, 15);
+        sheet.Row(1).Height = 32;
+        sheet.Cells["A2"].Value = "Workbook contents";
+        sheet.Cells["A2"].Style.Font.Bold = true;
+        sheet.Row(2).Height = 23;
+        var row = WorkbookNavigation.Contents(sheet, package.Workbook.Worksheets);
 
         void Heading(string text)
         {
             sheet.Cells[row, 1].Value = text;
-            sheet.Cells[row, 1].Style.Font.Bold = true;
+            WorkbookNavigation.Heading(sheet.Cells[row, 1, row, 4], sheet.TabColor);
+            sheet.Row(row).Height = 23;
             row++;
         }
 
         void Line(string label, object value)
         {
+            sheet.Cells[row, 1, row, 2].Style.WrapText = true;
             sheet.Cells[row, 1].Value = label;
             sheet.Cells[row, 2].Value = value;
             sheet.Cells[row, 2].Style.HorizontalAlignment = OfficeOpenXml.Style.ExcelHorizontalAlignment.Left;
@@ -241,7 +249,10 @@ public static class ExcelReport
 
         void Note(string text)
         {
+            sheet.Cells[row, 1, row, 4].Merge = true;
             sheet.Cells[row, 1].Value = text;
+            sheet.Cells[row, 1].Style.WrapText = true;
+            sheet.Row(row).Height = 32;
             row++;
         }
 

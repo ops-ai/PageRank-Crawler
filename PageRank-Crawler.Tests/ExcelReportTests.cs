@@ -7,7 +7,7 @@ namespace PageRank_Crawler.Tests;
 public class ExcelReportTests
 {
     [Fact]
-    public void Summary_is_the_first_sheet_and_explains_each_issue_type()
+    public void Crawl_summary_explains_each_issue_type()
     {
         var snapshot = new RunSnapshot
         {
@@ -45,9 +45,8 @@ public class ExcelReportTests
         {
             ExcelReport.Write(snapshot, path);
             using var package = new ExcelPackage(new FileInfo(path));
-            var sheet = package.Workbook.Worksheets[0];
-            Assert.Equal("Summary", sheet.Name);
-            Assert.Equal("Issues", package.Workbook.Worksheets[1].Name);
+            var sheet = package.Workbook.Worksheets["Crawl Summary"];
+            Assert.NotNull(sheet);
 
             var cells = new Dictionary<string, object?>(StringComparer.Ordinal);
             for (var row = 1; row <= sheet.Dimension.End.Row; row++)
