@@ -40,6 +40,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
             Links = links,
             Patterns = crawl.Patterns.ToList(),
             Duplicates = FindDuplicates(crawl.Pages, pages),
+            Keywords = keywords.Select(k => k.Trim()).Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             KeywordHits = KeywordAnalyzer.Analyze(crawl.Pages, links, keywords)
         };
 

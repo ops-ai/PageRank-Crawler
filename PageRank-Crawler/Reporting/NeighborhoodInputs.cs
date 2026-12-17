@@ -13,7 +13,7 @@ internal sealed record NeighborhoodArea(string Id, string City, string Region, s
     [JsonIgnore] public bool Imported { get; init; }
     [JsonIgnore] public bool Manual { get; init; }
     [JsonIgnore] public bool Selected { get; init; }
-    [JsonIgnore] public bool CoordinateConflict { get; init; }
+    public bool CoordinateConflict { get; init; }
 }
 
 internal sealed record InventoryStore(string LocationId, string BrandId, string Url, string Address,
@@ -21,31 +21,43 @@ internal sealed record InventoryStore(string LocationId, string BrandId, string 
 
 internal sealed record LocalEvidence(string AreaId, string Source, DateOnly AsOf, string Difference, string ParentUrl);
 
-internal sealed class NeighborhoodInputs
+internal sealed record NeighborhoodInputs
 {
+    internal double RadiusMiles { get; init; } = 5;
+    internal int LocationCount { get; init; } = 3;
+    internal string DiscoveryNote { get; init; } = "";
     internal LocationMode Mode { get; init; } = LocationMode.Neighborhoods;
     internal IReadOnlyList<NeighborhoodArea> Areas { get; init; } = [];
     internal IReadOnlyList<InventoryStore> Stores { get; init; } = [];
     internal IReadOnlyList<LocalEvidence> LocalEvidence { get; init; } = [];
 
-    private sealed class Inventory
+    internal sealed class Inventory
     {
         public required int Version { get; init; }
         public List<NeighborhoodArea> Areas { get; init; } = [];
         public List<NeighborhoodArea> Manual { get; init; } = [];
         public List<string> Selected { get; init; } = [];
+        public List<string> Excluded { get; init; } = [];
         public List<InventoryStore> Stores { get; init; } = [];
         public List<LocalEvidence> LocalEvidence { get; init; } = [];
     }
 
-    internal static NeighborhoodInputs Load(string? path, LocationMode mode = LocationMode.Neighborhoods)
+    internal static NeighborhoodInputs Load(string? path, LocationMode mode = LocationMode.Neighborhoods,
+        IReadOnlyList<NeighborhoodArea>? discovered = null, bool rosterOnly = false)
     {
-        if (mode != LocationMode.Neighborhoods || string.IsNullOrWhiteSpace(path)) return new() { Mode = mode };
+        if (mode != LocationMode.Neighborhoods) return new() { Mode = mode };
+        var file = Read(path);
+        var points = discovered ?? [];
+        return Merge(file, points, rosterOnly);
+    }
+
+    internal static Inventory Read(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return new Inventory { Version = 1 };
         using var stream = File.OpenRead(path);
-        Inventory file;
         try
         {
-            file = JsonSerializer.Deserialize<Inventory>(stream, new JsonSerializerOptions
+            return JsonSerializer.Deserialize<Inventory>(stream, new JsonSerializerOptions
             {
                 Converters = { new OffsetTimestamp() },
                 PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -59,11 +71,17 @@ internal sealed class NeighborhoodInputs
         {
             throw new InvalidDataException($"Invalid neighborhood file {path} at {e.Path}: {e.Message}", e);
         }
+    }
 
+    internal static NeighborhoodInputs Merge(Inventory file, IReadOnlyList<NeighborhoodArea> points, bool rosterOnly = false)
+    {
         Require(file.Version == 1, "version must be 1");
         var byId = new Dictionary<string, NeighborhoodArea>();
         var places = new Dictionary<(string, string, string, string), List<NeighborhoodArea>>();
-        foreach (var area in file.Areas.Select(a => Mark(a, false)).Concat(file.Manual.Select(a => Mark(a, true))))
+        // Local points take precedence. Resolve aliases before applying selection, exclusions and evidence.
+        var supplied = file.Areas.Select(a => Mark(a, false)).Concat(file.Manual.Select(a => Mark(a, true))).ToArray();
+        var overrides = supplied.Select(Key).ToHashSet();
+        foreach (var area in supplied.Concat(points.Select(p => Mark(p, false))))
         {
             var field = $"area {area.Id}";
             Text(area.Id, "area id");
@@ -80,24 +98,38 @@ internal sealed class NeighborhoodInputs
             matches.Add(area);
         }
 
+        var excluded = new HashSet<string>();
+        if (!rosterOnly)
+            foreach (var id in file.Excluded)
+            {
+                Text(id, "excluded id");
+                excluded.Add(id);
+            }
         var selected = new HashSet<string>();
-        foreach (var id in file.Selected)
-        {
-            Require(id != null && byId.ContainsKey(id), $"selected contains unknown area id {id}");
-            selected.Add(id!);
-        }
+        if (!rosterOnly)
+            foreach (var id in file.Selected)
+            {
+                Require(id != null && byId.ContainsKey(id), $"selected contains unknown area id {id}");
+                selected.Add(id!);
+            }
         var areas = places.Values.Select(group =>
         {
             var first = group[0];
+            if (group.Any(a => excluded.Contains(a.Id)))
+            {
+                Require(!group.Any(a => selected.Contains(a.Id)), $"{first.Id} is both selected and excluded");
+                return null;
+            }
+            var primary = overrides.Contains(Key(first)) ? group.Where(supplied.Contains) : group;
             return first with
             {
                 Source = group.Count == 1 ? first.Source : string.Join(" | ", group.Select(a =>
                     FormattableString.Invariant($"{a.Id} {a.Source} ({a.AsOf:yyyy-MM-dd}, {a.Latitude}, {a.Longitude})")).Distinct()),
                 Selected = group.Any(a => selected.Contains(a.Id)),
                 Manual = group.Any(a => a.Manual),
-                CoordinateConflict = group.Any(a => (a.Latitude, a.Longitude) != (first.Latitude, first.Longitude))
+                CoordinateConflict = primary.Any(a => a.CoordinateConflict || (a.Latitude, a.Longitude) != (first.Latitude, first.Longitude))
             };
-        }).ToList();
+        }).OfType<NeighborhoodArea>().ToList();
 
         var ids = new HashSet<string>();
         var urls = new HashSet<string>();
@@ -114,6 +146,7 @@ internal sealed class NeighborhoodInputs
             Require(ids.Add(store.LocationId) && urls.Add(store.Url), field + " has a duplicate locationId or url");
         }
 
+        if (rosterOnly) return new() { Stores = file.Stores };
         var evidence = new Dictionary<string, LocalEvidence>();
         foreach (var item in file.LocalEvidence)
         {
@@ -121,6 +154,7 @@ internal sealed class NeighborhoodInputs
                 throw new InvalidDataException("localEvidence requires a known areaId.");
             var id = places[Key(area)][0].Id;
             var field = $"localEvidence {id}";
+            Require(areas.Any(a => a.Id == id), field + " refers to an excluded area");
             Text(item.Source, field + " source");
             Text(item.Difference, field + " difference");
             Require(item.AsOf != default, field + " asOf is required");

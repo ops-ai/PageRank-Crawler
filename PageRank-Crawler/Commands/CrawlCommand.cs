@@ -20,7 +20,7 @@ public static class CrawlCommand
         Directory.CreateDirectory(runDirectory);
 
         config.Crawl.Visibility = Visibility.VisibilityInputs.Load(config.Crawl.VisibilityFile, new(start,  config.Crawl.IgnoredQueryParameters, config.Crawl.HostAliases));
-        var keywords = LoadKeywords(config, logger);
+        var keywords = LoadKeywords(config, logger, report.KeywordFile);
         var crawl = await new CrawlRunner(config.Crawl, logger).RunAsync(start, runDirectory, cancellationToken).ConfigureAwait(false);
         var snapshot = new CrawlAnalyzer(config.Crawl).Analyze(crawl, keywords);
 
@@ -91,15 +91,18 @@ public static class CrawlCommand
             : Path.Combine(Directory.GetCurrentDirectory(), config.Crawl.RunsDirectory);
     }
 
-    public static List<string> LoadKeywords(AppConfig config, ILogger logger)
+    public static List<string> LoadKeywords(AppConfig config, ILogger logger, string? file = null)
     {
-        var path = ConfigLoader.ResolveExistingPath(config.Crawl.KeywordsFile);
+        var path = file == null ? ConfigLoader.ResolveExistingPath(config.Crawl.KeywordsFile) : Path.GetFullPath(file);
         if (!File.Exists(path))
         {
             logger.LogWarning("Keyword file {Path} was not found; keyword reports will be empty", path);
             return [];
         }
 
-        return File.ReadAllLines(path).ToList();
+        return ReadKeywords(path);
     }
+
+    internal static List<string> ReadKeywords(string path) => File.ReadLines(path)
+        .Select(k => k.Trim()).Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 }

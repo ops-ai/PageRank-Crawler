@@ -31,6 +31,7 @@ public sealed class CrawlConfig
     public bool CaptureAssetMetadata { get; set; }
     public Imports.ImportFiles Imports { get; set; } = new();
     public string? LocationMode { get; set; }
+    public string? GeographyCache { get; set; }
     public string? NeighborhoodFile { get; set; }
     public string? VisibilityFile { get; set; }
     internal Visibility.VisibilityInputs Visibility { get; set; } = new();

@@ -21,7 +21,9 @@ public static class GscCommand
 
         var snapshot = RunSnapshotStore.Load(latest);
         var original = ReportPublisher.Version(snapshot);
-        var keywords = CrawlCommand.LoadKeywords(config, logger);
+        var keywords = report.KeywordFile == null && snapshot.Keywords.Count > 0
+            ? snapshot.Keywords : CrawlCommand.LoadKeywords(config, logger, report.KeywordFile);
+        snapshot.Keywords = keywords;
         var normalizer = new UrlNormalizer(new Uri(snapshot.StartUrl), config.Crawl.IgnoredQueryParameters, config.Crawl.HostAliases);
         var candidates = snapshot.Pages
             .OrderByDescending(page => page.IndexablePageRank)

@@ -8,7 +8,7 @@ public static class ReportCommand
     public static void Run(AppConfig config, string[] args, CancellationToken cancellationToken = default)
     {
         if (args.Length < 2 || args.Any(string.IsNullOrWhiteSpace))
-            throw new ArgumentException("Usage: report <snapshot.json> <output.xlsx> [--locations off|cities|neighborhoods] [--neighborhoods <file>]");
+            throw new ArgumentException("Usage: report <snapshot.json> <output.xlsx> [--locations off|cities|neighborhoods] [--neighborhoods <file>] [--keywords <file>] [--discovery-radius <miles>] [--locations-per-area <count>] [--refresh-geography]");
 
         var input = Path.GetFullPath(args[0]);
         var output = Path.GetFullPath(args[1]);

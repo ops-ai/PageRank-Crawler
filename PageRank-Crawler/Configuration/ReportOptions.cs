@@ -1,22 +1,30 @@
+using System.Globalization;
+
 namespace PageRank_Crawler.Configuration;
 
 internal enum LocationMode { Off, Cities, Neighborhoods }
 
-internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null, string? Csv = null)
+internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null, string? Csv = null,
+    string? KeywordFile = null, double? Radius = null, int? LocationCount = null, bool Refresh = false,
+    string? Cache = null)
 {
     public static ReportOptions Parse(CrawlConfig config, string[] args, bool allowCsv = false)
     {
         var flags = new Dictionary<string, string>(StringComparer.Ordinal);
-        for (var i = 0; i < args.Length; i += 2)
+        for (var i = 0; i < args.Length; i++)
         {
             var flag = args[i];
-            if (flag is not ("--locations" or "--neighborhoods") && !(allowCsv && flag == "--csv"))
+            if (flag is not ("--locations" or "--neighborhoods" or "--keywords" or "--discovery-radius"
+                    or "--locations-per-area" or "--refresh-geography") && !(allowCsv && flag == "--csv"))
                 throw new ArgumentException($"Unknown report option {flag}.");
-            if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) ||
-                args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                throw new ArgumentException($"{flag} requires a value.");
-            if (!flags.TryAdd(flag, args[i + 1]))
-                throw new ArgumentException($"Specify {flag} only once.");
+            var value = "";
+            if (flag != "--refresh-geography")
+            {
+                if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]) || args[i].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException($"{flag} requires a value.");
+                value = args[i];
+            }
+            if (!flags.TryAdd(flag, value)) throw new ArgumentException($"Specify {flag} only once.");
         }
 
         var file = flags.GetValueOrDefault("--neighborhoods");
@@ -30,15 +38,34 @@ internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null
             "neighborhoods" => LocationMode.Neighborhoods,
             _ => throw new ArgumentException("Choose --locations off, cities or neighborhoods.")
         };
-        if (file != null && mode != LocationMode.Neighborhoods)
-            throw new ArgumentException("--neighborhoods <file> requires neighborhood mode.");
+        var refresh = flags.ContainsKey("--refresh-geography");
+        double? radius = null;
+        int? count = null;
+        if (flags.TryGetValue("--discovery-radius", out var miles))
+        {
+            if (!double.TryParse(miles, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
+                || !double.IsFinite(n) || n <= 0 || n > 100)
+                throw new ArgumentException("--discovery-radius must be greater than 0 and at most 100 miles.");
+            radius = n;
+        }
+        if (flags.TryGetValue("--locations-per-area", out var limit))
+        {
+            if (!int.TryParse(limit, NumberStyles.None, CultureInfo.InvariantCulture, out var n) || n is < 1 or > 100)
+                throw new ArgumentException("--locations-per-area must be an integer from 1 to 100.");
+            count = n;
+        }
+        if (mode != LocationMode.Neighborhoods && (file != null || radius != null || count != null || refresh))
+            throw new ArgumentException("Use --locations neighborhoods for neighborhood options.");
         var inventory = mode == LocationMode.Neighborhoods ? file ?? config.NeighborhoodFile : null;
-        if (mode == LocationMode.Neighborhoods && string.IsNullOrWhiteSpace(inventory))
-            throw new ArgumentException("Supply --neighborhoods <file> or configure Crawl:NeighborhoodFile.");
-        return new(mode, inventory, flags.GetValueOrDefault("--csv"));
+        var keywordPath = flags.GetValueOrDefault("--keywords");
+        if (keywordPath != null && !File.Exists(keywordPath))
+            throw new FileNotFoundException($"Keyword file not found: {keywordPath}", keywordPath);
+        return new(mode, inventory, flags.GetValueOrDefault("--csv"), keywordPath, radius, count, refresh, config.GeographyCache);
     }
 
-    public string ReplayFlags => Inventory == null
-        ? $"--locations {Mode.ToString().ToLowerInvariant()}"
-        : $"--neighborhoods \"{Inventory}\"";
+    public string ReplayFlags => $"--locations {Mode.ToString().ToLowerInvariant()}"
+        + (Inventory == null ? "" : $" --neighborhoods \"{Inventory}\"")
+        + (Radius == null ? "" : FormattableString.Invariant($" --discovery-radius {Radius}"))
+        + (LocationCount == null ? "" : $" --locations-per-area {LocationCount}")
+        + (Refresh ? " --refresh-geography" : "");
 }

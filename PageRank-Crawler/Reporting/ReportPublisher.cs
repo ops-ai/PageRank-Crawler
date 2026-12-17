@@ -29,6 +29,7 @@ internal static class ReportPublisher
             var archive = Path.Combine(runDirectory, $"{run.Host}.xlsx");
             var alias = Path.Combine(runsRoot, run.Host, "latest.json");
             Protect(report.Inventory, [input, alias]);
+            Protect(report.KeywordFile, [input, alias, current, archive]);
 
             if (original != null)
                 CheckVersion(input, original);
@@ -44,7 +45,12 @@ internal static class ReportPublisher
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Protect(report.Inventory, [current, archive]);
-                var inputs = NeighborhoodInputs.Load(report.Inventory, report.Mode);
+                var inputs = Geography.Prepare(run, report, false, cancellationToken);
+                if (report.Mode == LocationMode.Neighborhoods)
+                {
+                    logger.LogInformation("Neighborhoods: {Discovery}", inputs.DiscoveryNote);
+                    RunSnapshotStore.SaveAsync(run, runDirectory, cancellationToken, updateLatest).GetAwaiter().GetResult();
+                }
                 PublishLocked(run, runsRoot, inputs, updateLatest ? [current, archive] : [archive], cancellationToken);
                 if (updateLatest)
                     logger.LogInformation("Wrote {Report} and {Archive}", current, archive);
@@ -67,14 +73,18 @@ internal static class ReportPublisher
             throw new ArgumentException("Choose an .xlsx output path.");
         Protect(input, [output]);
         Protect(report.Inventory, [output]);
+        Protect(report.KeywordFile, [output]);
         var run = RunSnapshotStore.Load(input);
+        if (report.KeywordFile != null)
+            run.Keywords = Commands.CrawlCommand.ReadKeywords(report.KeywordFile);
         // A capture can come from a separate runs tree, e.g. an offline review.
         var parent = Directory.GetParent(input);
         var hostDirectory = Path.GetFileName(input) == "latest.json" ? parent : parent?.Parent;
         var root = hostDirectory?.Name.Equals(Host(run), StringComparison.OrdinalIgnoreCase) == true
             ? hostDirectory.Parent?.FullName ?? configuredRoot : configuredRoot;
+        var inputs = Geography.Prepare(run, report, true, cancellationToken);
         Serialized(run, cancellationToken, () =>
-            PublishLocked(run, root, NeighborhoodInputs.Load(report.Inventory, report.Mode), [output], cancellationToken, configuredRoot));
+            PublishLocked(run, root, inputs, [output], cancellationToken, configuredRoot));
     }
 
     // Two paths are supplied in current, archive order. Commit the shared path last.

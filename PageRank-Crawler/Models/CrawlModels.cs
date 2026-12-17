@@ -426,6 +426,14 @@ public sealed class RunSnapshot
 
     public List<Issue> Issues { get; set; } = [];
 
+    public List<string> Keywords { get; set; } = [];
+    [System.Text.Json.Serialization.JsonInclude]
+    internal List<Reporting.NeighborhoodArea>? DiscoveredAreas { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal Reporting.NeighborhoodInputs.Inventory? GeographyOverrides { get; set; }
+    public string GeographySource { get; set; } = "";
+    public double? DiscoveryRadiusMiles { get; set; }
+    public int? LocationsPerArea { get; set; }
     public List<KeywordHit> KeywordHits { get; set; } = [];
 
     public List<PatternStat> Patterns { get; set; } = [];

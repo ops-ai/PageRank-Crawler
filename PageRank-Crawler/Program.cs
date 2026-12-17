@@ -108,7 +108,13 @@ public static class Program
 
             Workbook options for crawl, <url>, gsc and report:
               --locations off|cities|neighborhoods   Choose location planning for this run.
-              --neighborhoods <file>                 Supply named points and select neighborhoods.
+              --keywords <file>                      Use one target phrase per line.
+              --neighborhoods <file>                 Optional geographic overrides.
+              --discovery-radius <miles>             Maximum search radius (default 5).
+              --locations-per-area <count>           Nearest eligible destinations (default 3).
+              --refresh-geography                    Refresh the Overture cache, including during replay.
+            Neighborhood mode downloads public geography on first crawl or GSC refresh.
+            Offline reports reuse saved geography unless --refresh-geography is specified.
             Cities use structured addresses. Without a mode or file, location planning is off.
             Configure defaults with Crawl:LocationMode and Crawl:NeighborhoodFile.
 
