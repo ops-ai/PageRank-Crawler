@@ -246,28 +246,33 @@ internal static class StoreCoverage
             if (bool.TryParse(Value(owner, "active"), out var active) && !active) row.StatusHolds.Add("Inactive");
         }
 
+        bool UnownedPage() => owners.Count == 0 && row.Ids.Count == 0 &&
+            run.Visibility?.StoreUrls.Contains(row.Url) != true && row.StatusHolds.Count == 0;
+        if (cities) row.StatusHolds.UnionWith(PageStatus(page));
+        if (cities && locations.Count > 0)
+        {
+            var organizations = page.Study.Where(r => r.Kind == "entity" &&
+                Value(r, "type").Equals("Organization", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (organizations.Length > 0)
+            {
+                // An owner ID identifies the page, but does not turn a corporate address into a branch.
+                locations.RemoveAll(l => organizations.Any(o => o.Subject == l.Subject &&
+                    (o.Source.Length == 0 || o.Source == l.Source)));
+                if (locations.Count == 0)
+                {
+                    row.CanBeDirectory = UnownedPage();
+                    row.Failure = addresses.Count == 0 ? "Organization markup only" : "Organization address only";
+                    return;
+                }
+                KeepBranchChildren(page, locations, addresses, geo);
+            }
+        }
         var names = locations.Select(l => Value(l, "name")).Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var marketFailure = cities ? ReadMarket(row, addresses) : "";
         var streets = addresses.Select(a => string.Join(", ", new[] { "street", "locality", "region", "postalCode", "countryCode" }
             .Select(key => Value(a, key)).Where(s => s != ""))).Where(s => s != "")
             .DistinctBy(s => cities ? NeighborhoodInputs.Normalize(s) : s, StringComparer.OrdinalIgnoreCase).ToArray();
-        bool UnownedPage() => owners.Count == 0 && row.Ids.Count == 0 &&
-            run.Visibility?.StoreUrls.Contains(row.Url) != true && !PageStatus(page).Any();
-        if (cities && row.Ids.Count == 0 && locations.Count > 0)
-        {
-            // PublisherAnalysis also emits a location for a corporate Organization.
-            var organizations = page.Study.Where(r => r.Kind == "entity" &&
-                    Value(r, "type").Equals("Organization", StringComparison.OrdinalIgnoreCase))
-                .Select(r => r.Subject).ToHashSet();
-            if (locations.All(l => organizations.Contains(l.Subject)))
-            {
-                row.Market = null;
-                row.CanBeDirectory = UnownedPage();
-                row.Failure = addresses.Count == 0 ? "Organization markup only" : "Organization address only";
-                return;
-            }
-        }
         if (names.Length > 1 || streets.Length > 1)
         {
             row.Market = null;
@@ -278,7 +283,7 @@ internal static class StoreCoverage
         row.DisplayName = names.FirstOrDefault() ?? "";
         if (streets.Length == 1) row.AddAddress(streets[0]);
         if (row.Addresses.Count > 1) row.Holds.Add("Conflicting addresses");
-        row.StatusHolds.UnionWith(PageStatus(page));
+        if (!cities) row.StatusHolds.UnionWith(PageStatus(page));
         if (!NeighborhoodInputs.Internal(run, row.Url)) row.Failure = "External or unsafe URL";
         else if (page.GscOnly || page.StatusCode != 200) row.Failure = $"No HTTP 200 page ({page.StatusCode})";
         else if (!page.Indexable) row.Failure = "Not indexable";
@@ -292,6 +297,26 @@ internal static class StoreCoverage
         if (points.Contains(null)) row.Holds.Add("Invalid coordinates");
         else if (points.Length > 1) row.Holds.Add("Conflicting coordinates");
         else row.Point = points.FirstOrDefault();
+    }
+
+    // Subject paths can repeat in raw and rendered markup. Resolve each parent in
+    // its own document and keep only evidence directly attributed to a branch.
+    private static void KeepBranchChildren(SnapshotPage page, List<EvidenceRecord> branches,
+        List<EvidenceRecord> addresses, List<EvidenceRecord> geo)
+    {
+        var children = new HashSet<(string Subject, string Source)>();
+        foreach (var document in new[] { page.Document?.Raw, page.Document?.Rendered })
+        {
+            if (document == null) continue;
+            var parents = document.Study.Where(r => r.Kind.StartsWith("schema.", StringComparison.Ordinal)
+                && branches.Any(b => b.Subject == r.Subject && b.Source == r.Source))
+                .Select(r => r.Subject).Where(s => s.Length > 0).ToHashSet();
+            foreach (var record in document.Study)
+                if (parents.Contains(Value(record, "parent")))
+                    children.Add((record.Subject, record.Source));
+        }
+        addresses.RemoveAll(r => !children.Contains((r.Subject, r.Source)));
+        geo.RemoveAll(r => !children.Contains((r.Subject, r.Source)));
     }
 
     private static string ReadMarket(Candidate row, List<EvidenceRecord> addresses)
