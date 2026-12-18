@@ -7,6 +7,14 @@ public class PageExtractorTests
     private readonly UrlNormalizer _normalizer = new(new Uri("https://example.com/"));
 
     [Fact]
+    public void Raw_anchors_fall_back_to_name_but_prefer_an_explicit_id()
+    {
+        const string html = """<a name="one"></a><a name="two" id=""></a><a name="old" id="new"></a>""";
+        var page = PageExtractor.FromHtml(html, new Uri("https://example.com/"));
+        Assert.Equal(new[] { "one", "two", "new" }, page.Evidence!.NamedAnchors);
+    }
+
+    [Fact]
     public void Raw_html_extracts_the_signals_google_reads()
     {
         const string html = """
