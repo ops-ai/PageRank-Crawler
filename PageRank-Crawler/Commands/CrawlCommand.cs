@@ -70,7 +70,7 @@ public static class CrawlCommand
             await using var store = await Neo4jGraphStore.ConnectAsync(config.Neo4j, cancellationToken).ConfigureAwait(false);
             await store.ReplaceAsync(snapshot, keywords, cancellationToken).ConfigureAwait(false);
             var scores = await store.RunPageRankAsync(cancellationToken).ConfigureAwait(false);
-            CrawlAnalyzer.ApplyScores(snapshot, scores, keywords);
+            CrawlAnalyzer.ApplyScores(snapshot, scores, keywords, store.RawPageRankComputed);
             logger.LogInformation("Wrote the crawl to Neo4j");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

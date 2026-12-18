@@ -1,4 +1,5 @@
 using OfficeOpenXml;
+using PageRank_Crawler.Analysis;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
 using static PageRank_Crawler.Tests.ReportFixtures;
@@ -19,7 +20,9 @@ public class PageRankWorkbookTests
         run.Pages[1].ClickDepth = 0;
         run.Pages[2].PageRank = .13;
         run.Pages[2].Indexable = false;
-        run.Pages.Add(new() { Url = Site + "/search", GscOnly = true, HasSearchPerformanceRow = true, Clicks = 12 });
+        run.Pages[2].IndexablePageRank = 500;
+        run.Pages.Add(new() { Url = Site + "/search", GscOnly = true, HasSearchPerformanceRow = true, Clicks = 12,
+            PageRank = 100, Indexable = true, IndexablePageRank = 100 });
         using var book = Export(run, 2);
         var sheets = book.Workbook.Worksheets;
         Assert.Equal(new[] { "Fix First", "Needs Review", "Affected Pages", "Crawl Summary", "PageRank" },
@@ -38,9 +41,18 @@ public class PageRankWorkbookTests
         Assert.Equal("1", first.Cells["A6"].Text);
         Assert.Equal(Site + "/Login", first.Cells["B5"].Text);
         Assert.Equal(Site + "/login", first.Cells["B6"].Text);
-        Assert.Equal(.32, first.Cells["C5"].Value);
-        Assert.Equal(.00000032, first.Cells["D5"].Value);
-        Assert.Contains("32", first.Cells["D5"].Text);
+        Assert.Equal(100d, first.Cells["C5"].Value);
+        Assert.Equal(.32 / .77, first.Cells["D5"].GetValue<double>(), 12);
+        Assert.Contains("%", first.Cells["D5"].Text);
+        Assert.Equal("1", first.Cells["E5"].Text);
+        Assert.Equal(100d, first.Cells["F5"].Value);
+        Assert.Equal(1d, first.Cells["G5"].Value);
+        Assert.Contains("%", first.Cells["G5"].Text);
+        Assert.Equal(.32, Value(first, 5, "PageRank (raw)").Value);
+        Assert.Equal(.00000032, Value(first, 5, "Indexable PageRank (raw)").Value);
+        Assert.Contains("32", Value(first, 5, "Indexable PageRank (raw)").Text);
+        Assert.Contains("Unknown", Value(first, 5, "Raw source").Text);
+        Assert.Contains("Unknown", Value(first, 5, "Indexable source").Text);
         Assert.Equal("9", Value(first, 5, "Inbound links").Text);
         Assert.Equal("0", Value(first, 5, "Click depth").Text);
         Assert.Null(Value(first, 6, "Click depth").Value);
@@ -51,13 +63,98 @@ public class PageRankWorkbookTests
         }
         Assert.Contains(sheets["Needs Review"].Cells["F5"].Text, Value(first, 5, "Evidence IDs").Text);
         Assert.Equal("3", sheets["PageRank 2"].Cells["A5"].Text);
-        Assert.Null(sheets["PageRank 2"].Cells["D5"].Value);
+        Assert.Equal(.13 / .32 * 100, sheets["PageRank 2"].Cells["C5"].GetValue<double>(), 12);
+        Assert.Equal(.13 / .77, sheets["PageRank 2"].Cells["D5"].GetValue<double>(), 12);
+        foreach (var column in new[] { "E", "F", "G", "J", "K" })
+            Assert.Null(sheets["PageRank 2"].Cells[column + "5"].Value);
         Assert.Null(sheets["PageRank 2"].Cells["A6"].Value);
         Assert.Null(sheets["PageRank 2"].Cells["C6"].Value);
         Assert.Null(sheets["PageRank 4"]);
         Assert.Null(Value(sheets["GSC Pages"], 3, "IndexablePageRank").Value);
         foreach (var column in new[] { "PageRank", "IndexablePageRank" })
             Assert.Null(Value(sheets["Page Stats 4"], 2, column).Value);
+    }
+
+    [Fact]
+    public void Missing_invalid_and_ineligible_scores_do_not_enter_either_denominator()
+    {
+        var pages = new[] { 0, -1, double.NaN, double.NegativeInfinity, double.PositiveInfinity }.Select(score =>
+            new SnapshotPage { PageRank = score, Indexable = true, IndexablePageRank = score }).ToArray();
+        var empty = new PageRankDisplay(pages);
+        foreach (var page in pages)
+        {
+            Assert.Null(empty.Raw(page));
+            Assert.Null(empty.Indexable(page));
+        }
+        var raw = new SnapshotPage { PageRank = double.MaxValue, IndexablePageRank = 48 };
+        var other = new SnapshotPage { PageRank = double.MaxValue, Indexable = true, IndexablePageRank = 2 };
+        var indexable = new SnapshotPage { Indexable = true, IndexablePageRank = 6 };
+        var display = new PageRankDisplay([.. pages, raw, other, indexable]);
+        Assert.Equal(.5, display.Raw(raw)!.Share);
+        Assert.Null(display.Raw(indexable));
+        Assert.Null(display.Indexable(raw));
+        Assert.Equal(.25, display.Indexable(other)!.Share);
+        Assert.Equal(2, display.Indexable(other)!.Rank);
+        Assert.Equal(100d, display.Indexable(indexable)!.Score);
+    }
+
+    [Fact]
+    public async Task Rescaled_engine_results_keep_ranks_scores_and_shares_after_snapshot_and_workbook_replay()
+    {
+        var home = Site + "/";
+        var a = Site + "/a";
+        var b = Site + "/b";
+        var run = new CrawlAnalyzer(new()).Analyze(new()
+        {
+            Host = "example.test", StartUrl = home,
+            Pages = [
+                new() { Url = home, StatusCode = 200, Links = [new() { From = home, To = a }, new() { From = home, To = b }] },
+                new() { Url = a, StatusCode = 200, Links = [new() { From = a, To = home }] },
+                new() { Url = b, StatusCode = 200, Links = [new() { From = b, To = home }] }
+            ]
+        }, []);
+        using var local = Export(run, 2);
+        // Supply scaled scores at the Neo4j boundary without requiring a running database.
+        var scores = run.Pages.ToDictionary(page => page.Url, page => (page.PageRank * 148, page.IndexablePageRank * 137));
+        CrawlAnalyzer.ApplyScores(run, scores, []);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            await RunSnapshotStore.SaveAsync(run, folder.FullName, default, updateLatest: false);
+            var replay = RunSnapshotStore.Load(Path.Combine(folder.FullName, "snapshot.json"));
+            using var neo = Export(replay, 2);
+            foreach (var (sheet, row, rank) in new[] { ("PageRank", 5, 1), ("PageRank", 6, 2), ("PageRank 2", 5, 2) })
+            {
+                var before = local.Workbook.Worksheets[sheet];
+                var after = neo.Workbook.Worksheets[sheet];
+                Assert.Equal(rank, after.Cells[row, 1].GetValue<int>());
+                Assert.Equal(rank, after.Cells[row, 5].GetValue<int>());
+                Assert.Equal(before.Cells[row, 2].Text, after.Cells[row, 2].Text);
+                for (int column = 3; column <= 7; column++)
+                    Assert.Equal(before.Cells[row, column].GetValue<double>(), after.Cells[row, column].GetValue<double>(), 10);
+                var original = scores[after.Cells[row, 2].Text];
+                Assert.Equal(original.Item1, Value(after, row, "PageRank (raw)").GetValue<double>(), 10);
+                Assert.Equal(original.Item2, Value(after, row, "Indexable PageRank (raw)").GetValue<double>(), 10);
+                foreach (var source in new[] { "Raw source", "Indexable source" })
+                {
+                    Assert.Equal("Local", Value(before, row, source).Text);
+                    Assert.Equal("Neo4j", Value(after, row, source).Text);
+                }
+            }
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public void Neo4j_without_links_preserves_the_local_raw_source()
+    {
+        var page = new SnapshotPage { Url = Site, PageRank = 1, PageRankSource = "Local", Indexable = true };
+        var run = Run();
+        run.Pages.Add(page);
+        CrawlAnalyzer.ApplyScores(run, new Dictionary<string, (double, double)> { [Site] = (1, .15) }, [],
+            rawPageRankComputed: false);
+        Assert.Equal("Local", page.PageRankSource);
+        Assert.Equal("Neo4j", page.IndexablePageRankSource);
     }
 
     [Fact]

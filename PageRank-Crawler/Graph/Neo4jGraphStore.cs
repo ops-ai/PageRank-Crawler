@@ -9,6 +9,8 @@ public sealed class Neo4jGraphStore : IAsyncDisposable
 {
     private readonly BoltGraphClient _client;
 
+    public bool RawPageRankComputed { get; private set; }
+
     private Neo4jGraphStore(BoltGraphClient client)
     {
         _client = client;
@@ -148,7 +150,8 @@ public sealed class Neo4jGraphStore : IAsyncDisposable
         await TryDropAsync("communities", cancellationToken).ConfigureAwait(false);
 
         var linkCount = (await _client.Cypher.Match("()-[l:LINKS]->()").Return<long>("count(l)").ResultsAsync.WaitAsync(cancellationToken).ConfigureAwait(false)).Single();
-        if (linkCount > 0)
+        RawPageRankComputed = linkCount > 0;
+        if (RawPageRankComputed)
         {
             await _client.Cypher.Call("gds.graph.project('pagerank', 'Page', 'LINKS')").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
             await _client.Cypher.Call("gds.pageRank.write('pagerank', { maxIterations: 20, dampingFactor: 0.85, writeProperty: 'PageRank' })")
