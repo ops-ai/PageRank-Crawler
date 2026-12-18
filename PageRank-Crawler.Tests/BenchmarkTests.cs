@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using PageRank_Crawler.Analysis;
 using PageRank_Crawler.Benchmark;
-using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
 
@@ -269,21 +268,22 @@ public sealed class BenchmarkTests : IDisposable
         var last = Site(10);
         var rows = LinkRankings.Fit(first).Orders.Single(r => r.Model == LinkRankings.Baseline).Rows;
         var top = rows[0];
-        var rendered = new ExtractedPage
+        // Legacy crawls combined the strongest region (nofollow main) with
+        // follow evidence from navigation. Preserve that saved shape even
+        // when the current extractor keeps the followed region instead.
+        last.Links.Add(new SnapshotLink
         {
-            Links = [new() { Href = top.To, Region = "nav" },
-                new() { Href = top.To, Region = "main", Rel = "nofollow" }]
-        };
-        var mixed = Assert.Single(PageExtractor.AggregateLinks(top.From, rendered, null, false,
-            new UrlNormalizer(new Uri(last.StartUrl))));
-        Assert.Equal(2, mixed.Count);
-        Assert.Equal("main", mixed.Region);
-        Assert.False(mixed.Nofollow);
-        last.Links.Add(mixed);
+            From = top.From, To = top.To, Count = 2, Region = "main", Nofollow = false, Weight = 1
+        });
         foreach (var row in rows.Skip(1).Take(5)) last.Links.Add(Link(row.From, row.To));
         foreach (var page in last.Pages) page.OutboundLinks = last.Links.Count(l => l.From == page.Url);
 
-        var result = Evaluate(new { split = "temporal", earlier = Save("first", first), later = Save("last", last) });
+        var later = Save("last", last);
+        var mixed = Assert.Single(BenchmarkSnapshot.Load(later).Run.Links, l => l.From == top.From && l.To == top.To);
+        Assert.Equal(2, mixed.Count);
+        Assert.Equal("main", mixed.Region);
+        Assert.False(mixed.Nofollow);
+        var result = Evaluate(new { split = "temporal", earlier = Save("first", first), later });
         var pair = Assert.Single(result.Pairs);
         Assert.Equal("unknown", pair.Outcomes.Single(o => o.From == top.From && o.To == top.To).Crawl);
         var metric = pair.Metrics.Single(m => m.Model == LinkRankings.Baseline && m.K == 10);
@@ -292,6 +292,28 @@ public sealed class BenchmarkTests : IDisposable
         Assert.Null(metric.PrecisionAtK);
         Assert.Equal("Incomplete observations", Assert.Single(pair.Blockers));
         Assert.All(result.Comparisons, c => Assert.False(c.MeetsThreshold));
+    }
+
+    [Fact]
+    public void Followed_navigation_retained_for_mixed_placements_is_not_an_editorial_addition()
+    {
+        var first = Site(0);
+        var last = Site(10);
+        var top = LinkRankings.Fit(first).Orders.Single(r => r.Model == LinkRankings.Baseline).Rows[0];
+        // Newer snapshots retain the followed navigation placement.
+        last.Links.Add(new SnapshotLink
+        {
+            From = top.From, To = top.To, Count = 2, Region = "nav", Nofollow = false, Weight = 0.4
+        });
+        last.Pages.Single(p => p.Url == top.From).OutboundLinks++;
+
+        var result = Evaluate(new { split = "temporal", earlier = Save("first", first), later = Save("last", last) });
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal("not-seen", pair.Outcomes.Single(o => o.From == top.From && o.To == top.To).Crawl);
+        var metric = pair.Metrics.Single(m => m.Model == LinkRankings.Baseline && m.K == 10);
+        Assert.Equal(0, metric.Added);
+        Assert.Equal(0, metric.Unknown);
+        Assert.Equal(0, metric.PrecisionAtK);
     }
 
     public void Dispose() => directory.Delete(true);
