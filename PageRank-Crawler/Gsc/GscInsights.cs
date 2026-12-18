@@ -44,6 +44,11 @@ public sealed class GscImport
 
     public List<GscQueryRow> Queries { get; set; } = [];
 
+    // API-only. Property rows have no page. Never sum paired page impressions to estimate these.
+    public List<GscQueryRow> PropertyQueries { get; set; } = [];
+    public List<GscQueryRow> PreviousPropertyQueries { get; set; } = [];
+    public List<GscQueryRow> PreviousQueries { get; set; } = [];
+
     public List<GscInspection> Inspections { get; set; } = [];
 
     public string Source { get; set; } = "";
@@ -51,6 +56,10 @@ public sealed class GscImport
     public string StartDate { get; set; } = "";
 
     public string EndDate { get; set; } = "";
+
+    public string PreviousStartDate { get; set; } = "";
+    public string PreviousEndDate { get; set; } = "";
+    public List<string> QueryWarnings { get; set; } = [];
 
     /// <summary>Property-wide totals when the source reports them. Page rows do not add up to these.</summary>
     public double TotalClicks { get; set; }
@@ -83,6 +92,9 @@ public static class GscInsights
             Csv = import.Csv,
             StartDate = import.StartDate,
             EndDate = import.EndDate,
+            PreviousStartDate = import.PreviousStartDate,
+            PreviousEndDate = import.PreviousEndDate,
+            QueryWarnings = import.QueryWarnings,
             Clicks = import.TotalClicks,
             Impressions = import.TotalImpressions,
             HasInspections = import.Inspections.Count > 0,
@@ -104,6 +116,7 @@ public static class GscInsights
 
         import.Pages.RemoveAll(page => !normalizer.IsInternal(page.Url));
         import.Queries.RemoveAll(query => query.Page.Length > 0 && !normalizer.IsInternal(query.Page));
+        import.PreviousQueries.RemoveAll(query => !normalizer.IsInternal(query.Page));
         import.Breakdowns.RemoveAll(row => row.Page is { Length: > 0 } url && !normalizer.IsInternal(url));
         summary.PageRows = import.Pages.Count;
         summary.QueryRows = import.Queries.Count;
@@ -166,7 +179,7 @@ public static class GscInsights
             page.LastCrawlTime = inspection.LastCrawlTime;
         }
 
-        foreach (var query in import.Queries)
+        foreach (var query in import.Queries.Concat(import.PreviousQueries))
             query.Page = normalizer.Normalize(query.Page) ?? query.Page;
 
         snapshot.SearchBreakdowns = import.Breakdowns;
@@ -177,6 +190,9 @@ public static class GscInsights
                 page.LastObservedImpressionDate = row.Key;
         }
         snapshot.Queries = import.Queries;
+        snapshot.PreviousQueries = import.PreviousQueries;
+        snapshot.PropertyQueries = import.PropertyQueries;
+        snapshot.PreviousPropertyQueries = import.PreviousPropertyQueries;
         Analysis.SearchCoverage.Update(snapshot);
         snapshot.GscImported = true;
         snapshot.Issues.RemoveAll(issue => Codes.Contains(issue.Code, StringComparer.Ordinal));
@@ -194,7 +210,7 @@ public static class GscInsights
 
         var keywordSet = keywords.Select(keyword => keyword.Trim().ToLowerInvariant()).Where(keyword => keyword.Length > 0).ToHashSet(StringComparer.Ordinal);
         // Largest first: rows without a page all get the same priority, and the sort that follows is stable.
-        foreach (var query in snapshot.Queries.Where(query => query.Position is >= 8 and <= 20 && query.Impressions >= config.StrikingDistanceMinImpressions).OrderByDescending(query => query.Impressions))
+        foreach (var query in snapshot.Queries.Where(query => query.Position is > 1 and <= 20 && query.Impressions >= config.StrikingDistanceMinImpressions).OrderByDescending(query => query.Impressions))
             yield return new Issue { Code = "striking-distance", Url = query.Page, Detail = $"\"{query.Query}\" averages position {query.Position:0.0} with {query.Impressions:0} impressions" };
 
         foreach (var query in snapshot.Queries.Where(query => query.Impressions >= config.MissingKeywordMinImpressions && !keywordSet.Contains(query.Query.Trim().ToLowerInvariant())).OrderByDescending(query => query.Impressions))

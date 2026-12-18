@@ -401,7 +401,7 @@ public static class FindingHistory
                 return Scope?.Comparable(observation.Scope, run.CrawledAt > observation.At) == true &&
                     queries[(subject, source ?? "")].Any(q =>
                         q.Impressions > 0 && (check == "striking-distance"
-                            ? q.Position > 0 && q.Position is < 8 or > 20
+                            ? q.Position > 0 && q.Position is <= 1 or > 20
                             : keywords[subject].Any()));
             if (check == "keyword-cannibalization")
             {

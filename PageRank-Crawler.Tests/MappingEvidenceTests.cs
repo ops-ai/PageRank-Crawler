@@ -310,10 +310,10 @@ public class MappingEvidenceTests
             var grain = json.RootElement.GetProperty("type").GetString() + ":" + string.Join(",", dims);
             Grains.Add(grain);
             var keys = dims.Select(d => d switch {
-                "page" => "https://example.com/", "date" => "2025-01-01", "country" => "usa", "device" => "MOBILE", _ => "wash"
+                "page" => "https://example.com/", "date" => json.RootElement.GetProperty("endDate").GetString()!, "country" => "usa", "device" => "MOBILE", _ => "wash"
             });
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
-                JsonSerializer.Serialize(new { rows = new[] { new { keys, clicks = grain == "web:page" ? 1 : 2, impressions = grain == "web:page" ? 12 : 50 } } }), Encoding.UTF8, "application/json") };
+                JsonSerializer.Serialize(new { rows = new[] { new { keys, clicks = grain == "web:page" ? 1 : 2, impressions = grain == "web:page" ? 12 : 50, ctr = 0.04, position = 5 } } }), Encoding.UTF8, "application/json") };
         }
     }
 }

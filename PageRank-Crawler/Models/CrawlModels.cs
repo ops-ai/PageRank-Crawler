@@ -256,6 +256,10 @@ public sealed class GscSummary
 
     public string EndDate { get; set; } = "";
 
+    public string PreviousStartDate { get; set; } = "";
+    public string PreviousEndDate { get; set; } = "";
+    public List<string> QueryWarnings { get; set; } = [];
+
     public double Clicks { get; set; }
 
     public double Impressions { get; set; }
@@ -448,4 +452,9 @@ public sealed class RunSnapshot
     public List<LinkSuggestion> Suggestions { get; set; } = [];
 
     public List<GscQueryRow> Queries { get; set; } = [];
+
+    // API-only. Property rows have no page. Never sum paired page impressions to estimate these.
+    public List<GscQueryRow> PropertyQueries { get; set; } = [];
+    public List<GscQueryRow> PreviousPropertyQueries { get; set; } = [];
+    public List<GscQueryRow> PreviousQueries { get; set; } = [];
 }

@@ -412,11 +412,13 @@ public class FindingHistoryTests
         var issue = new Issue { Code = "striking-distance", Detail = "\"wash\" averages position 10" };
         old.Issues.Add(issue);
         old.Queries.Add(new() { Query = "wash", Position = 10, Impressions = 50 });
-        next.Queries.Add(new() { Query = "wash", Position = 4, Impressions = 50 });
+        next.Queries.Add(new() { Query = "wash", Position = 1, Impressions = 50 });
         Assert.Equal(comparable ? "Resolved" : "Unverified", One(next, old).Status);
+        next.Queries[0].Position = 4;
+        Assert.Equal("Unverified", One(next, old).Status);
         old.Issues.Clear();
         next.Issues.Add(issue);
-        old.Queries[0].Position = 4;
+        old.Queries[0].Position = 1;
         next.Queries[0].Position = 10;
         Assert.Equal(comparable ? "New" : "Baseline", One(next, old).Status);
         next.Gsc = null;
