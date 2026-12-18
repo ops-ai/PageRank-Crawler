@@ -32,6 +32,7 @@ public sealed class RawFetch
 
 public sealed class PageFetcher
 {
+    internal CloudflareAccess? Access { get; init; }
     private readonly HttpClient _http;
     private readonly IBrowser? _browser;
     private readonly CrawlConfig _config;
@@ -470,16 +471,21 @@ public sealed class PageFetcher
                         return;
                     }
 
-                    await request.ContinueAsync().ConfigureAwait(false);
+                    await request.ContinueAsync(Access?.BrowserOverrides(request.Url, request.Headers)).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogDebug(ex, "Could not continue a browser request to {Url}", request.Url);
+                    if (Access == null)
+                        _logger.LogDebug(ex, "Could not continue a browser request to {Url}", request.Url);
+                    else
+                        _logger.LogDebug("Could not continue protected browser request ({ErrorType})", ex.GetType().Name);
                 }
             };
             page.Response += (_, args) =>
             {
                 var reply = args.Response;
+                if (Access != null && Access.BrowserRejected(reply.Url, (int)reply.Status, reply.Headers.TryGetValue("location", out var destination) ? destination : null))
+                    return;
                 if (reply.Request.ResourceType is not (ResourceType.Document or ResourceType.Image or ResourceType.Media)) return;
                 string? Header(string key) => reply.Headers.TryGetValue(key, out var value) ? DocumentCollector.Short(value) : null;
                 lock (rendered.Responses)
@@ -526,10 +532,12 @@ public sealed class PageFetcher
             }
             catch (Exception ex)
             {
+                Access?.ThrowIfDenied();
                 rendered.Error = ex.Message;
                 _logger.LogWarning("Rendered navigation to {Url} did not settle: {Message}", url, ex.Message);
             }
 
+            Access?.ThrowIfDenied();
             if (response != null)
             {
                 rendered.StatusCode = (int)response.Status;

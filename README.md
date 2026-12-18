@@ -63,6 +63,32 @@ Outputs:
 
 Override settings with `appsettings.local.json` (gitignored) or environment variables such as `PAGERANK_Crawl__MaxPages` and `PAGERANK_Neo4j__Password`.
 
+### Optional Cloudflare Access
+
+Anonymous crawling remains the default. For a protected site, supply these environment variables to the **built crawler process** from your existing secret manager or login session. Never put credentials in URLs, command arguments, project settings or logs.
+
+| Variable | Purpose |
+| --- | --- |
+| `PAGERANK_CF_ACCESS_ORIGIN` | Exact HTTPS origin matching the start URL, including a non-default port if used. No path, query or fragment. |
+| `PAGERANK_CF_ACCESS_TOKEN` | Short-lived Access application token from an authorized login. |
+| `PAGERANK_CF_ACCESS_CLIENT_ID` and `PAGERANK_CF_ACCESS_CLIENT_SECRET` | Alternative service token pair for an existing Service Auth policy. |
+
+Use exactly one credential type. For an interactive [Cloudflare Access login](https://developers.cloudflare.com/cloudflare-one/access-controls/authenticate-agents/), build first, disable shell tracing and capture the login result without printing it. This example requires `cloudflared` and a Bash shell.
+
+```bash
+dotnet build PageRank-Crawler -c Release
+(
+  set +x
+  origin=https://staging.example.com
+  token=$(cloudflared access login "$origin") || exit 1
+  test -n "$token" || exit 1
+  PAGERANK_CF_ACCESS_ORIGIN="$origin" PAGERANK_CF_ACCESS_TOKEN="$token" \
+    dotnet PageRank-Crawler/bin/Release/net11.0/PageRank-Crawler.dll crawl "$origin/" --keywords keywords.txt
+)
+```
+
+The crawler consumes these variables before launching Chrome. It adds the Access headers only to matching requests, including robots, sitemaps, raw pages and browser assets. Redirect hops are checked individually. A protected-origin 401, 403 or Access login redirect stops publication. Keep reports and screenshots private. Authenticated results describe protected content and cannot establish public Googlebot access.
+
 ### What the crawl records
 
 For every internal URL: status, redirect chain, canonical, robots and `noindex`, title, description, H1, word count, structured-data types, and whether the title, canonical, robots tag, or links differ between the raw HTML and the rendered DOM.
