@@ -73,7 +73,7 @@ internal static class DocumentCollector
         foreach (var el in doc.QuerySelectorAll("a[name],h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]"))
         {
             if (evidence.NamedAnchors.Count >= Limit) { evidence.SampleLimitReached = true; break; }
-            evidence.NamedAnchors.Add(Short(el.Id ?? el.GetAttribute("name")));
+            evidence.NamedAnchors.Add(Short(string.IsNullOrEmpty(el.Id) ? el.GetAttribute("name") : el.Id));
         }
         foreach (var el in doc.QuerySelectorAll("time,[itemprop=datePublished],[itemprop=dateModified]"))
             Add(evidence.Dates, el.GetAttribute("itemprop") ?? "time", el.GetAttribute("datetime") ?? el.GetAttribute("content") ?? el.TextContent);
