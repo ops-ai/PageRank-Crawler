@@ -165,7 +165,7 @@ Share the property with a service account, then set:
 }
 ```
 
-`SiteUrl` is the property string from Search Console (`https://www.example.com/` or `sc-domain:example.com`). `gsc` pulls Search Analytics for the last 28 days (ending two days ago) and inspects the top pages by indexable PageRank, up to `InspectionLimit`. Inspection has a daily quota; the import stops if Google returns 429.
+`SiteUrl` is the property string from Search Console (`https://www.example.com/` or `sc-domain:example.com`). `gsc` requests two adjacent windows of finalized web data, each 28 days by default. It uses the most recent final property date in the last week, with a flagged fallback ending three days ago in Pacific time. It inspects the top pages by indexable PageRank, up to `InspectionLimit`. Inspection stops if Google returns 429.
 
 The workbook then adds **GSC Pages**, **GSC Queries**, and **Opportunities**: high PageRank with few impressions, queries sitting in positions 8-20, pages we consider indexable that Google has not indexed, canonicals Google disagrees with, queries missing from `keywords.txt`, and URLs Google already ranks that this crawl never reached.
 
@@ -206,6 +206,31 @@ The report also checks for a drop of at least 75% from 100 or more HTML words af
 **Keyword Targeting** shows one row per term recoverable from saved hits and `keyword-without-page` issues. **BestUrl** and the placement counts describe the highest scoring match. **BestIndexableTarget** requires a title, H1 or URL match on an indexable page. The strongest qualifying match wins, with ties settled by indexable PageRank and then URL. **IndexablePageRank** belongs to that target. **CompetingPages** counts distinct indexable URLs with a title or H1 match. Check the matching URLs in **Affected Pages** for shared search intent. Local pages can legitimately share brand wording. A term with matches elsewhere shows **No indexable target**. **No matches recorded** means the snapshot contains the missing-target issue alone. Page traffic cannot establish which keyword earned a click.
 
 **Finding History** compares each check and subject across earlier captures. Replaying or reimporting a capture keeps its original identity (site, start URL and UTC crawl time). A single observation is Baseline. Comparable later observations can be New, Persistent, Resolved or Regression. Missing coverage can leave a finding Unverified or a partly rechecked group with a blank net change. Search Console query changes require matching search types and filters across equal-length reporting windows that advance with the captures. Review predecessor IDs and previous evidence before interpreting a changed group.
+
+### Organic search and launch checks
+
+Use `--search-plan plan.json` with crawl, gsc or report. Every field is optional. Use the same plan on replay. Keep it outside source control if it includes customer data.
+
+```json
+{
+  "brands": ["Example Fitness", "ExampleFitness"],
+  "ambiguousBrands": ["example"],
+  "targets": {"gym in columbus": "https://staging.example.test/columbus/"},
+  "redirects": {"https://example.test/old/": "https://staging.example.test/columbus/"},
+  "priorityUrls": ["https://staging.example.test/columbus/"]
+}
+```
+
+```sh
+dotnet run --project PageRank-Crawler -- gsc --search-plan production-plan.json
+dotnet run --project PageRank-Crawler -- report staging/snapshot.json launch.xlsx --baseline production/snapshot.json --search-plan plan.json
+```
+
+Refresh the production crawl before crawling staging. The gsc command uses the latest saved crawl. Configure the matching property and read-only credentials. The [Search Analytics API](https://developers.google.com/webmaster-tools/v1/searchanalytics/query) can omit lower-volume rows. **Search Scope** lists dates, filters, supplied brand phrases and import warnings. Inspect gaps before interpreting changes.
+
+**Search Targets** separates branded, unbranded and unknown phrases. Review the brand vocabulary, including aliases and ambiguous terms, before using this as a nonbrand baseline. Work down the high-impression searches, including positions above 1 and below 8. Negative position change means the average improved. The figures cannot establish how often a business was first, where a searcher stood or its Maps position. The API requests query totals separately from page/query pairs. **Ranking Pages** preserves the in-scope URLs in each window. Distinct pages may answer different intents. CSV exports lack this pairing, so observed URLs and unavailable comparisons remain blank. A target uses an explicit assignment or a unique indexable title, H1 or URL keyword match. When staging lacks Search Console data, the baseline supplies performance and the tested crawl still supplies target candidates.
+
+**Launch Checks** appears with a baseline, redirect map or priority URLs. Supply old URLs from the production origin and priority URLs from the tested host. Cross-origin comparisons project the exact production origin onto the tested origin. Without an explicit list the report checks identified stores, including failed active roster pages. Coverage includes baseline indexable addresses, measured search demand and mapped paths. Check each redirect and indexability decision, followed route from the start page, and rendered clues for hours, services and directions. Unknown means the crawl could not verify it. Verify details with the operator and retest production after deployment.
 
 ### Worksheet inventory
 
@@ -328,6 +353,6 @@ The original snapshot paths use C# casing. Snapshot JSON uses camel case. A list
 * Set Crawl:CaptureNetworkIdentity to true for the browser peer address, ordered browser certificate hashes and SCT log IDs when exposed. Crawl:CompareDesktopNavigation enables a second isolated desktop navigation for each eligible mobile start. Multiple distinct desktop destinations ending at one mobile destination supply the local many-to-one observation. Crawl:RevalidateWithValidators sends an additional conditional GET on an eligible 200 response with an ETag or Last-Modified. A 304 is reported only when observed.
 * The graph covers the crawled site. Registrable-domain joins use the bundled Mozilla Public Suffix List dated 2026-12-13. Incoming phrase counts use sampled anchor occurrences. Graph edge counts use aggregated occurrences. Duplicate groups use the chosen local canonical. Root and video proportions depend on the pages reached. Description near-duplicate examples use 64-bit SimHash distance at most 3 against up to 64 other descriptions in the URL template.
 * Tokenizer v1 lowercases letter/digit sequences using the crawler's TextTokens implementation. Corpus IDF uses ln((N+1)/(df+1))+1. Adjacent-pair NPMI uses positional marginals within one document and is unavailable for a degenerate joint probability. Title/query fractions divide by distinct observed query terms. A declared description supplies the candidate snippet. No language detector is configured. Language hints preserve publisher declarations and crawl phase.
-* Search Console API imports request page/query, page/date, page/country, page/device, image/page and property/date separately. Each query reads at most 100,000 returned rows. Retain search type, dimension, page and reporting period when comparing observations. The workbook shows up to 10,000 breakdown and query coverage rows per sample sheet. CSV breakdowns retain the exported search type when supplied. CSV queries without pages cannot contribute to page/title coverage. Page-level zero clicks are observed only when hasSearchPerformanceRow is true. A missing inspection, skipped page, absent device comparison or blocked destination leaves the corresponding evidence unavailable.
+* Search Console API imports request property query and page/query data for both reporting windows, plus page/date, page/country, page/device, image/page and property/date separately. Each query reads at most 100,000 returned rows. Retain search type, dimension, page and reporting period when comparing observations. The workbook shows up to 10,000 breakdown and query coverage rows per sample sheet. CSV breakdowns retain the exported search type when supplied. CSV queries without pages cannot contribute to page/title coverage. Page-level zero clicks are observed only when hasSearchPerformanceRow is true. A missing inspection, skipped page, absent device comparison or blocked destination leaves the corresponding evidence unavailable.
 
 The diff command compares stable page measures only across the same evidence version and representation. Older snapshots retain their original reports. The what-if command continues to simulate the indexable link graph.

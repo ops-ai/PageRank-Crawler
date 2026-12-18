@@ -6,7 +6,7 @@ internal enum LocationMode { Off, Cities, Neighborhoods }
 
 internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null, string? Csv = null,
     string? KeywordFile = null, double? Radius = null, int? LocationCount = null, bool Refresh = false,
-    string? Cache = null)
+    string? Cache = null, string? SearchPlan = null, string? Baseline = null)
 {
     public static ReportOptions Parse(CrawlConfig config, string[] args, bool allowCsv = false)
     {
@@ -15,7 +15,7 @@ internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null
         {
             var flag = args[i];
             if (flag is not ("--locations" or "--neighborhoods" or "--keywords" or "--discovery-radius"
-                    or "--locations-per-area" or "--refresh-geography") && !(allowCsv && flag == "--csv"))
+                    or "--locations-per-area" or "--refresh-geography" or "--search-plan" or "--baseline") && !(allowCsv && flag == "--csv"))
                 throw new ArgumentException($"Unknown report option {flag}.");
             var value = "";
             if (flag != "--refresh-geography")
@@ -60,12 +60,15 @@ internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null
         var keywordPath = flags.GetValueOrDefault("--keywords");
         if (keywordPath != null && !File.Exists(keywordPath))
             throw new FileNotFoundException($"Keyword file not found: {keywordPath}", keywordPath);
-        return new(mode, inventory, flags.GetValueOrDefault("--csv"), keywordPath, radius, count, refresh, config.GeographyCache);
+        return new(mode, inventory, flags.GetValueOrDefault("--csv"), keywordPath, radius, count, refresh, config.GeographyCache,
+            flags.GetValueOrDefault("--search-plan"), flags.GetValueOrDefault("--baseline"));
     }
 
     public string ReplayFlags => $"--locations {Mode.ToString().ToLowerInvariant()}"
         + (Inventory == null ? "" : $" --neighborhoods \"{Inventory}\"")
         + (Radius == null ? "" : FormattableString.Invariant($" --discovery-radius {Radius}"))
         + (LocationCount == null ? "" : $" --locations-per-area {LocationCount}")
+        + (SearchPlan == null ? "" : $" --search-plan \"{SearchPlan}\"")
+        + (Baseline == null ? "" : $" --baseline \"{Baseline}\"")
         + (Refresh ? " --refresh-geography" : "");
 }

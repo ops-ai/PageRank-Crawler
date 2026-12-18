@@ -29,7 +29,7 @@ public static class IssueGuide
         ["keyword-on-low-pagerank-page"] = ("The page that targets this keyword receives less internal link weight than most pages.", "Link to it from stronger pages."),
         ["missing-structured-data"] = ("The page lacks structured data that the configuration expects.", "Add the missing schema type."),
         ["high-pagerank-low-impressions"] = ("A heavily linked page gets almost no impressions in Google.", "Decide whether it should rank. If not, move the links to pages that should."),
-        ["striking-distance"] = ("A query averages position 8 to 20, just below the top results.", "Strengthen the page that should rank for it: title, H1, copy and internal links."),
+        ["striking-distance"] = ("A query averages worse than first place and within the top 20.", "Strengthen the page that should rank for it: title, H1, copy and internal links."),
         ["indexable-not-indexed"] = ("The crawl finds the page indexable, and Google has not indexed it.", "Check the reason in Search Console, then improve the content or the links to it."),
         ["google-canonical-mismatch"] = ("Google chose a different canonical URL from the one the page declares.", "Make links, the sitemap and the canonical tag agree on one URL."),
         ["query-missing-from-keywords"] = ("Google shows the site for this query and it is not in keywords.txt.", "Add it to keywords.txt if it matters, so later crawls track it."),

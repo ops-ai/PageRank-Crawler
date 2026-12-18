@@ -107,6 +107,8 @@ public static class Program
               whatif <file>   Recompute indexable PageRank after link edits in a CSV
 
             Workbook options for crawl, <url>, gsc and report:
+              --search-plan <file>                   Brand terms, query targets, redirects and priority store URLs.
+              --baseline <snapshot.json>             Compare a launch candidate with a separate production crawl.
               --locations off|cities|neighborhoods   Choose location planning for this run.
               --keywords <file>                      Use one target phrase per line.
               --neighborhoods <file>                 Optional geographic overrides.

@@ -104,6 +104,7 @@ public static class ExcelReport
         var destinations = ActionSheets.Write(package, ranked, limit, signals);
         PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
         NegativeSignalSheet.Write(package, signals, destinations, limit);
+        SearchSheets.Write(package, snapshot, inputs.Search, sites, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         if (inputs.Mode == LocationMode.Cities)
             CitySheets.Write(package, snapshot, sites, limit);

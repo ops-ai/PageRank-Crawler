@@ -23,6 +23,7 @@ internal sealed record LocalEvidence(string AreaId, string Source, DateOnly AsOf
 
 internal sealed record NeighborhoodInputs
 {
+    internal SearchInputs Search { get; init; } = new();
     internal double RadiusMiles { get; init; } = 5;
     internal int LocationCount { get; init; } = 3;
     internal string DiscoveryNote { get; init; } = "";

@@ -28,6 +28,8 @@ internal static class ReportPublisher
             var current = Path.GetFullPath($"{run.Host}.xlsx");
             var archive = Path.Combine(runDirectory, $"{run.Host}.xlsx");
             var alias = Path.Combine(runsRoot, run.Host, "latest.json");
+            Protect(report.SearchPlan, [input, alias, current, archive]);
+            Protect(report.Baseline, [input, alias, current, archive]);
             Protect(report.Inventory, [input, alias]);
             Protect(report.KeywordFile, [input, alias, current, archive]);
 
@@ -45,7 +47,7 @@ internal static class ReportPublisher
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Protect(report.Inventory, [current, archive]);
-                var inputs = Geography.Prepare(run, report, false, cancellationToken);
+                var inputs = Geography.Prepare(run, report, false, cancellationToken) with { Search = SearchInputs.Load(report, run) };
                 if (report.Mode == LocationMode.Neighborhoods)
                 {
                     logger.LogInformation("Neighborhoods: {Discovery}", inputs.DiscoveryNote);
@@ -72,6 +74,8 @@ internal static class ReportPublisher
         if (!string.Equals(Path.GetExtension(output), ".xlsx", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Choose an .xlsx output path.");
         Protect(input, [output]);
+        Protect(report.Baseline, [output]);
+        Protect(report.SearchPlan, [output]);
         Protect(report.Inventory, [output]);
         Protect(report.KeywordFile, [output]);
         var run = RunSnapshotStore.Load(input);
@@ -84,7 +88,7 @@ internal static class ReportPublisher
         var hostDirectory = Path.GetFileName(input) == "latest.json" ? parent : parent?.Parent;
         var root = hostDirectory?.Name.Equals(Host(run), StringComparison.OrdinalIgnoreCase) == true
             ? hostDirectory.Parent?.FullName ?? configuredRoot : configuredRoot;
-        var inputs = Geography.Prepare(run, report, true, cancellationToken);
+        var inputs = Geography.Prepare(run, report, true, cancellationToken) with { Search = SearchInputs.Load(report, run) };
         Serialized(run, cancellationToken, () =>
             PublishLocked(run, root, inputs, [output], cancellationToken, configuredRoot, original));
     }
