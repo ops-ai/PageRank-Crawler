@@ -380,6 +380,7 @@ public sealed class SnapshotPage
 
 public sealed class RunSnapshot
 {
+    public Imports.ImportEvidence? OptionalImports { get; set; }
     public string? PhaseTwoVersion { get; set; }
     public Evidence.PhaseTwoOptions? PhaseTwoOptions { get; set; }
     public List<Evidence.EvidenceRecord> Study { get; set; } = [];

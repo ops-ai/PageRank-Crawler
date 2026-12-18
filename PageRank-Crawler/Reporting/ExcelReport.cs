@@ -17,6 +17,27 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         AddSummary(package, snapshot);
+        if (snapshot.OptionalImports is { } imports)
+        {
+            Add(package, "Phase 3 Fields", Imports.ImportReport.Fields(imports));
+            if (imports.CruxFile != null)
+            {
+                Add(package, "CrUX Observations", imports.Crux.Take(10000));
+                if (imports.Crux.Count > 0)
+                {
+                    var sheet = package.Workbook.Worksheets["CrUX Observations"];
+                    sheet.Cells[2, 5, sheet.Dimension.End.Row, 6].Style.Numberformat.Format = "yyyy-mm-dd";
+                    sheet.Column(5).Width = sheet.Column(6).Width = 14;
+                }
+            }
+            if (imports.RdapFile != null)
+                Add(package, "Registry Events", imports.Registrations.Select(r => new
+                {
+                    r.Domain, r.RegistryUrl, RetrievedAt = r.RetrievedAt.ToString("O"), r.EventAction,
+                    EventDate = r.EventDate?.ToString("O"), r.RegistryAgeDays, r.LastCreationDaysSince1995, r.Coverage
+                }));
+            if (imports.MerchantFile != null) Add(package, "Merchant Offers", imports.Offers.Take(10000));
+        }
         if (snapshot.PhaseTwoVersion != null)
         {
             Add(package, "Phase 2 Fields", Evidence.PhaseTwoReport.Fields(snapshot));
