@@ -185,6 +185,54 @@ public class LinkSimulationTests
     }
 
     [Fact]
+    public void Generic_app_and_changelog_headings_cannot_connect_unrelated_subtopics()
+    {
+        var run = Site();
+        const string mobile = Root + "mobile-apps", router = Root + "nextjs-app-router";
+        const string sentry = Root + "changelog/sentry", rollout = Root + "changelog/rollout";
+        const string flutter = Root + "flutter", tutorial = Root + "tutorial/flutter";
+        run.Pages.AddRange([
+            Page(mobile, "Feature flags for faster mobile apps and applications"),
+            Page(router, "Faster feature flags in Next.js App Router applications"),
+            Page(sentry, "Changelog - Auto Sentry integration"),
+            Page(rollout, "Changelog - Auto progressive rollout"),
+            Page(flutter, "Flutter SDK feature flags"), Page(tutorial, "Flutter feature flag tutorial")
+        ]);
+        foreach (var from in new[] { mobile, sentry, rollout, flutter }) run.Links.Add(Edge(Root, from));
+
+        var adds = AuthoritySimulation.Build(run, Plan()).Candidates.Adds;
+        Assert.DoesNotContain(adds, c => c.Edit.From == mobile && c.Edit.To == router);
+        Assert.DoesNotContain(adds, c => c.Edit.From == sentry && c.Edit.To == rollout);
+        Assert.DoesNotContain(adds, c => c.Edit.From == rollout && c.Edit.To == sentry);
+        Assert.Contains(adds, c => c.Edit.From == flutter && c.Edit.To == tutorial);
+        Assert.Contains(adds, c => c.Edit.From == Sdk && c.Edit.To == Guide);
+
+        run.Pages.Single(p => p.Url == mobile).Document =
+            new() { Rendered = new() { Regions = [new("main", "Find this in the app changelog.")] } };
+        var inputs = Plan() with { Targets = new() { ["app changelog"] = sentry } };
+        Assert.Contains(AuthoritySimulation.Build(run, inputs).Candidates.Adds,
+            c => c.Edit.From == mobile && c.Edit.To == sentry && c.Anchor == "app changelog");
+    }
+
+    [Theory]
+    [InlineData("dpa")]
+    [InlineData("data-processing-agreement/")]
+    [InlineData("legal/agreements")]
+    [InlineData("trust")]
+    [InlineData("trust-center/controls")]
+    public void Trust_and_legal_pages_cannot_offer_or_receive_recommendations(string path)
+    {
+        var run = Site();
+        var url = Root + path;
+        run.Pages.Add(Page(url, "Feature flags"));
+        run.Links.Add(Edge(Root, url));
+        run.KeywordHits.Add(new() { Keyword = Topic, Url = url, BodyCount = 1 });
+        Assert.DoesNotContain(AuthoritySimulation.Build(run, Plan()).Candidates.Adds, c => c.Edit.From == url);
+        var inputs = Plan() with { Targets = new() { [Topic] = url } };
+        Assert.DoesNotContain(AuthoritySimulation.Build(run, inputs).Candidates.Adds, c => c.Edit.To == url);
+    }
+
+    [Fact]
     public void Cumulative_choices_are_deterministic_and_weighted_changes_include_losses()
     {
         var run = Site();
