@@ -99,6 +99,7 @@ public static class FindingBuilder
             findings.Add(new("", family, subject, list, action, reason, evidence) { Issues = issues });
         }
 
+        findings.AddRange(SignalChecks.Build(run));
         if (run.Visibility != null) findings.AddRange(VisibilityDecisions(run.Visibility));
         var host = run.Host;
         if (host.Length == 0 && Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var start)) host = start.Host;

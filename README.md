@@ -191,7 +191,13 @@ dotnet run --project PageRank-Crawler -- gsc --csv runs/gsc
 
 **PageRank** is the fifth tab. Open it from **Fix First** or **Crawl Summary** to see which URLs receive the most internal link authority. PageRank uses all internal links. Indexable PageRank weights link placement, excludes nofollow links and follows redirects and canonicals to eligible destinations. Both scores describe this crawl. Google search positions and Search Console traffic are separate measurements.
 
+Each graph reports rank, relative score (100 × value / highest value), authority share (value / sum of measured values), original value and calculation source. The leader scores 100 even in a small graph. Compare shares across similar crawl scopes. **PageRank Movers** uses changes in indexable share and skips missing observations. A change of engine scale alone cannot create movement. Older captures may have unknown calculation sources.
+
 Equal PageRank scores share a rank, with URLs in ordinal order within each tie. Blank scores mean the URL had no saved score or was outside that graph. URLs found only in Search Console stay in **Page Stats** with blank scores. Blank click depth means no path was measured. To investigate a URL, filter **Link Detail** by destination or match its evidence IDs in **Affected Pages**. Priority shows the highest impact among the associated findings.
+
+**Negative Signals** links each current risk to its decision, example, full evidence and history. Confirmed repairs appear first, followed by investigations, ordered within each list by severity and affected pages. Severity describes potential harm. High includes broken routes, indexing loss and poor field performance. Low covers headings, descriptions and links seen only after rendering. Other checks default to Medium. Confidence describes the supporting observation. A measured poor field value can have High confidence while its cause still needs investigation. Keyword overlap and weak internal support are Low confidence. Filter **Affected Pages** by source URL for the same ratings and trend on individual observations. Keyword planning opportunities and missing inputs do not count as risks.
+
+The report also checks for a drop of at least 75% from 100 or more HTML words after rendering, a change to noindex, shared descriptions, missing reciprocal hreflang annotations, poor URL-level CrUX values by device and possible doorway clusters. Doorway review requires evidence of interchangeable pages for the same verified location with a shared destination and no distinct local utility. These are review prompts. They cannot establish a Google penalty. A missing observation can reflect insufficient coverage. Reach trends describe changes in affected URLs, including changes in membership at the same count. Partial or unknown comparisons need further evidence. Open **Finding History** for resolved or unverified groups.
 
 **Issue Detail** keeps one row per saved issue with the original code, URL, detail, priority and decision ID when assigned. Several rows can share a decision, and a single repair can affect many pages. **Opportunities** repeats the Search Console subset after import. A low-impressions issue requires both a verified performance row and a measured indexable PageRank. Older unmeasured issues stay in the raw tables for coverage only. Page performance cells distinguish verified zeroes from unavailable values (blank) and label legacy nonzero values without a row marker.
 
@@ -207,7 +213,7 @@ The first four tabs are **Fix First**, **Needs Review**, **Affected Pages** and 
 
 | Section | Sheets and availability |
 | --- | --- |
-| Decisions | Finding History and Issue Detail accompany the four opening tabs. |
+| Decisions | Negative Signals, Finding History and Issue Detail accompany the four opening tabs. |
 | Locations | Off omits these sheets. Cities and City Locations for city mode. Store Coverage when planning is enabled and there are sites or exclusions. Neighborhoods and Nearby Stores for discovered or selected places. City Queries or Neighborhood Queries when query rows match. |
 | Crawl | PageRank, Page Stats, Raw vs Rendered, Robots Blocked, Redirects & Canonicals, Orphan Pages, Crawl Traps, Near Duplicates and Structured Data. Captures with the evidence catalog also have Crawl Evidence and Content. |
 | Links and keywords | Internal Links, Link Detail, Keyword Coverage and Keyword Targeting. Link Suggestions appears when suggestions exist. |

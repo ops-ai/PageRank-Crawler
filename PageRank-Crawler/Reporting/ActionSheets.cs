@@ -10,8 +10,9 @@ internal static class ActionSheets
     private const int Header = 4;
 
     internal static Dictionary<string, string> Write(ExcelPackage package, IReadOnlyList<RankedFinding> findings,
-        int limit = MaxDataRows)
+        int limit = MaxDataRows, IReadOnlyList<NegativeSignal>? signals = null)
     {
+        var ratings = signals?.ToDictionary(s => s.Finding.Id);
         var lists = findings.ToLookup(r => r.Finding.List);
         var fixes = lists[WorkList.Fix].ToArray();
         var reviews = lists[WorkList.Review].ToArray();
@@ -44,7 +45,7 @@ internal static class ActionSheets
             ("Link text", 26), ("Observation", 34), ("Occurrences", 17), ("Suggested replacement", 43),
             ("Confidence", 21), ("Match evidence", 48), ("Verification", 40), ("Region", 18),
             ("Subject", 40), ("Check", 29), ("Source", 32), ("Observed at", 32), ("Limitation", 38),
-            ("Surface", 25), ("Outcome", 25), ("Citation", 42));
+            ("Surface", 25), ("Outcome", 25), ("Citation", 42), ("Signal severity", 18), ("Signal confidence", 20), ("Reach trend", 19));
         var first = Fixes(0);
         var review = Reviews(0);
         var pages = Pages(0);
@@ -76,6 +77,7 @@ internal static class ActionSheets
         {
             var finding = ranked.Finding;
             var list = decisions[finding.Id];
+            var signal = ratings?.GetValueOrDefault(finding.Id);
             foreach (var e in finding.Evidence)
             {
                 if (row == Header + limit)
@@ -90,7 +92,8 @@ internal static class ActionSheets
                 Values(pages, row, 3, e.SourceUrl ?? e.PageUrl, e.TargetUrl, e.AnchorText, e.Value, e.Occurrences);
                 Candidates(pages, row, ranked);
                 Values(pages, row, 11, ranked.Verification, e.Region, e.Subject, e.Check, e.Source,
-                    e.ObservedAt?.ToString("O") ?? "Unknown", e.Limit, e.Surface, e.Outcome, e.Citation);
+                    e.ObservedAt?.ToString("O") ?? "Unknown", e.Limit, e.Surface, e.Outcome, e.Citation,
+                    signal?.Severity, signal?.Confidence, signal?.Trend);
             }
         }
         Table(pages, Header, row, pages.Dimension.End.Column, 2);

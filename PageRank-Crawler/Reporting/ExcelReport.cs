@@ -99,8 +99,11 @@ public static class ExcelReport
         // Even without planning tabs, link repairs must respect known closures and conflicting identities.
         var sites = StoreCoverage.Build(snapshot, inputs, cities: inputs.Mode == LocationMode.Cities);
         var ranked = FindingPriority.Rank(snapshot, findings, sites);
-        var destinations = ActionSheets.Write(package, ranked, limit);
+        var historyRows = history ?? FindingHistory.Compare(snapshot, []);
+        var signals = NegativeSignalSheet.Build(ranked, historyRows, limit);
+        var destinations = ActionSheets.Write(package, ranked, limit, signals);
         PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
+        NegativeSignalSheet.Write(package, signals, destinations, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         if (inputs.Mode == LocationMode.Cities)
             CitySheets.Write(package, snapshot, sites, limit);
@@ -108,7 +111,7 @@ public static class ExcelReport
             NeighborhoodSheets.Write(package, NeighborhoodPlanner.Build(snapshot, inputs, sites), limit);
         if (inputs.Mode != LocationMode.Off)
             StoreCoverage.Write(package, sites, limit);
-        HistorySheet.Write(package, history ?? FindingHistory.Compare(snapshot, []), destinations, limit);
+        HistorySheet.Write(package, historyRows, destinations, limit);
         var decisions = findings.SelectMany(f => f.Issues.Select(issue => (issue, f)))
             .DistinctBy(pair => pair.issue).ToDictionary(pair => pair.issue, pair => pair.f);
         var issues = snapshot.Issues.Select(issue =>
@@ -211,7 +214,13 @@ public static class ExcelReport
         Add(package, "Pages Added", diff.Added);
         Add(package, "Pages Removed", diff.Removed);
         Add(package, "Changed", diff.Changed);
-        Add(package, "PageRank Movers", diff.Movers);
+        Add(package, "PageRank Movers", diff.Movers.Select(m => new
+        {
+            m.Url, BeforeIndexableShare = m.Before, AfterIndexableShare = m.After, ShareChange = m.Delta
+        }));
+        foreach (var sheet in package.Workbook.Worksheets.Where(s => s.Name.StartsWith("PageRank Movers", StringComparison.Ordinal)))
+            if (sheet.Dimension.End.Row > 1)
+                sheet.Cells[2, 2, sheet.Dimension.End.Row, 4].Style.Numberformat.Format = "0.0000%";
         Add(package, "Issues Opened", diff.Opened);
         Add(package, "Issues Closed", diff.Closed);
         package.Save();
