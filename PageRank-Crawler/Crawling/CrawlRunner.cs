@@ -21,6 +21,7 @@ public sealed class CrawlRunner
 
     public async Task<CrawlResult> RunAsync(Uri start, string runDirectory, CancellationToken cancellationToken)
     {
+        var access = CloudflareAccess.FromEnvironment(start);
         var normalizer = new UrlNormalizer(start, _config.IgnoredQueryParameters, _config.HostAliases);
         var startUrl = normalizer.Normalize(start.AbsoluteUri) ?? start.AbsoluteUri;
         var include = Compile(_config.IncludePatterns);
@@ -31,14 +32,16 @@ public sealed class CrawlRunner
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            UseCookies = access == null,
             AutomaticDecompression = DecompressionMethods.All,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, _config.NavigationTimeoutMs)) };
+        using var http = new HttpClient(access?.Wrap(handler) ?? handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, _config.NavigationTimeoutMs)) };
 
         var robots = await RobotsPolicy
             .LoadAsync(http, start, _config.UserAgent, _logger, cancellationToken)
             .ConfigureAwait(false);
+        access?.ThrowIfDenied();
         var alternateRows = new Dictionary<string, List<Evidence.EvidenceRecord>>(
             StringComparer.Ordinal
         );
@@ -68,6 +71,7 @@ public sealed class CrawlRunner
                 }
             )
             .ConfigureAwait(false);
+        access?.ThrowIfDenied();
         var sitemapSet = sitemap.ToHashSet(StringComparer.Ordinal);
 
         var frontier = new Frontier(_config.MaxPages, _config.MaxDepth, _config.MaxPerPattern);
@@ -80,9 +84,11 @@ public sealed class CrawlRunner
 
         var saved = new ConcurrentDictionary<string, PageSnapshot>(StringComparer.Ordinal);
         var renderSamples = new ConcurrentBag<(string Page, Visibility.VisibilityRender Render)>();
+        using var protectedProfile = access == null ? null : new ProtectedBrowserProfile();
         var browser = await Puppeteer.LaunchAsync(new LaunchOptions
         {
             Headless = true,
+            UserDataDir = protectedProfile?.UserDataDir,
             ExecutablePath = ChromeLocator.Find(),
             Browser = SupportedBrowser.Chrome,
             Args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"],
@@ -97,19 +103,24 @@ public sealed class CrawlRunner
 
         try
         {
+            if (access != null)
+                await ProtectedBrowserProfile.VerifyAsync(browser, start).ConfigureAwait(false);
+
             using var pageHandler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+                UseCookies = access == null,
                 PlaintextStreamFilter = HttpCapture.ObserveConnection
             };
-            using var pageHttp = new HttpClient(pageHandler) { Timeout = http.Timeout };
+            using var pageHttp = new HttpClient(access?.Wrap(pageHandler) ?? pageHandler) { Timeout = http.Timeout };
             pageHttp.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip, deflate, br");
-            var fetcher = new PageFetcher(pageHttp, browser, _config, normalizer, _logger, screenshots, robots);
+            var fetcher = new PageFetcher(pageHttp, browser, _config, normalizer, _logger, screenshots, robots) { Access = access };
             var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
                 .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, visibilityTargets, renderSamples, cancellationToken), cancellationToken))
                 .ToArray();
             await Task.WhenAll(workers).ConfigureAwait(false);
+            access?.ThrowIfDenied();
         }
         finally
         {
@@ -177,6 +188,7 @@ public sealed class CrawlRunner
         _logger.LogInformation("Worker {Worker} starting", workerId);
         while (!cancellationToken.IsCancellationRequested)
         {
+            fetcher.Access?.ThrowIfDenied();
             if (!frontier.TryDequeue(out var item))
             {
                 if (frontier.IsFinished)
