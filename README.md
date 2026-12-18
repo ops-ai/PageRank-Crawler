@@ -216,6 +216,10 @@ dotnet run --project PageRank-Crawler -- gsc --csv runs/gsc
 - `Queries.csv` supplies property queries without a paired URL. These rows cannot establish which page ranked or contribute to title coverage.
 - CSV files carry no URL inspections. The index coverage and Google canonical checks remain unavailable.
 
+## Compare internal link authority
+
+Use `dotnet run --project PageRank-Crawler -- authority snapshot.json new.xlsx` to compare four views of the same saved crawl offline. The [authority guide](docs/authority.md) explains template discounts, noindex previews and optional comparisons with later observations.
+
 ## How to read the report
 
 **Fix First** ranks confirmed repairs by impact and distinct affected pages. **Needs Review** groups decisions that need an owner. Follow either list to **Affected Pages** for the evidence and return by ID. Clear filters on the destination if a row is hidden. **Crawl Summary** links to the available sheets in tab order and gives capture limits, page counts, Search Console scope and original issue totals.
