@@ -469,7 +469,9 @@ internal static class StoreChecks
             var opens = v.GetValueOrDefault("opens");
             var closes = v.GetValueOrDefault("closes");
             var value =
-                opens == "00:00" && closes == "00:00" ? "closed" : Schedule(opens + "-" + closes);
+                Minutes(opens ?? "") == 0 && Minutes(closes ?? "") == 0
+                    ? "closed"
+                    : Schedule(opens + "-" + closes);
             if (value == null)
                 return null;
             (holiday ? special : regular).Add(value);
