@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using PageRank_Crawler.Analysis;
 using PageRank_Crawler.Benchmark;
+using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
 
@@ -259,6 +260,38 @@ public sealed class BenchmarkTests : IDisposable
         Assert.All(evaluated.Outcomes, o => Assert.Equal("not-seen", o.Crawl));
         Assert.Contains("Noindex preview", evaluated.Blockers);
         Assert.Contains("Less than seven days", evaluated.Blockers);
+    }
+
+    [Fact]
+    public void Followed_navigation_and_nofollow_main_for_one_target_are_unknown()
+    {
+        var first = Site(0);
+        var last = Site(10);
+        var rows = LinkRankings.Fit(first).Orders.Single(r => r.Model == LinkRankings.Baseline).Rows;
+        var top = rows[0];
+        var rendered = new ExtractedPage
+        {
+            Links = [new() { Href = top.To, Region = "nav" },
+                new() { Href = top.To, Region = "main", Rel = "nofollow" }]
+        };
+        var mixed = Assert.Single(PageExtractor.AggregateLinks(top.From, rendered, null, false,
+            new UrlNormalizer(new Uri(last.StartUrl))));
+        Assert.Equal(2, mixed.Count);
+        Assert.Equal("main", mixed.Region);
+        Assert.False(mixed.Nofollow);
+        last.Links.Add(mixed);
+        foreach (var row in rows.Skip(1).Take(5)) last.Links.Add(Link(row.From, row.To));
+        foreach (var page in last.Pages) page.OutboundLinks = last.Links.Count(l => l.From == page.Url);
+
+        var result = Evaluate(new { split = "temporal", earlier = Save("first", first), later = Save("last", last) });
+        var pair = Assert.Single(result.Pairs);
+        Assert.Equal("unknown", pair.Outcomes.Single(o => o.From == top.From && o.To == top.To).Crawl);
+        var metric = pair.Metrics.Single(m => m.Model == LinkRankings.Baseline && m.K == 10);
+        Assert.Equal(5, metric.Added);
+        Assert.Equal(1, metric.Unknown);
+        Assert.Null(metric.PrecisionAtK);
+        Assert.Equal("Incomplete observations", Assert.Single(pair.Blockers));
+        Assert.All(result.Comparisons, c => Assert.False(c.MeetsThreshold));
     }
 
     public void Dispose() => directory.Delete(true);

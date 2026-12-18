@@ -21,8 +21,8 @@ internal static class BenchmarkEvaluation
         var targets = pool.Select(p => p.To).Distinct().Count();
         var after = new SimulationGraph(later.Run);
         var eligible = after.Graph.Pages.Select(p => p.Url).ToHashSet();
-        var additions = TopicGraph.Build(later.Run, editorial: true).Links
-            .Select(l => (l.From, l.To)).ToHashSet();
+        var placements = TopicGraph.Build(later.Run, editorial: true).Links
+            .ToDictionary(l => (l.From, l.To), l => l.Count);
         var decisions = new Dictionary<(string, string), string>();
         foreach (var review in reviews)
             if (review?.Decision is not ("accept" or "reject") ||
@@ -52,7 +52,10 @@ internal static class BenchmarkEvaluation
             if (fitted.Preview != after.Graph.Preview || !after.Sources.Contains(p.From) || !eligible.Contains(p.To) ||
                 earlier.Incomplete.Contains(p.From) || later.Incomplete.Contains(p.From))
                 return "unknown";
-            return additions.Contains((p.From, p.To)) ? "added" : "not-seen";
+            if (!placements.TryGetValue((p.From, p.To), out var count)) return "not-seen";
+            // Aggregation retains the strongest region and any followed placement
+            // independently. Only a single anchor proves the two belong together.
+            return count == 1 ? "added" : "unknown";
         }
 
         Metric At(Ranking ranking, int k)

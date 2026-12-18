@@ -73,10 +73,14 @@ The benchmark cannot detect missed opportunities outside the shortlist.
 
 Every top 10 and top 25 is fixed before the later file is read. Match exact
 case-sensitive URL pairs on mutually eligible pages. An `added` outcome means
-the later crawl recorded a direct, followed main-content link. Aggregated
-placements can merge region and follow evidence. A menu or nofollow link
-alone does not count. A newly crawled endpoint cannot enter the earlier
-shortlist. Missing or ineligible endpoints, a changed preview scope, a
+the later crawl recorded a single direct, followed main-content placement.
+When a pair occurs more than once, the saved region and follow flag can
+come from different anchors. A followed menu link and a nofollow main link
+can look like a followed main link. The benchmark marks every such repeated
+apparent addition unknown and blocks qualification, even when some repeated
+placements may be genuine. A menu or nofollow link alone does not count.
+A newly crawled endpoint cannot enter the earlier shortlist.
+Missing or ineligible endpoints, a changed preview scope, a
 source link-count mismatch, invalid region or weight, or an apparent
 2,000-link capture cap make the observation unknown. No backfilling.
 
