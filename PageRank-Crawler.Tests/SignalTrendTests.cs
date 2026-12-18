@@ -208,6 +208,16 @@ public class SignalTrendTests
         Assert.Equal("Partial", SignalTrend.Describe(olderPositive));
         Assert.Equal(row.LastVerifiedAt, olderPositive.LastVerifiedAt);
         Assert.Empty(FindingHistory.Compare(Import(3, 15, 1000), [Import(1, 20, 1000), stale]));
+        var newerGood = Import(2, 20, 1000);
+        foreach (var prior in new[] { new[] { newerGood }, new[] { Import(1, 5, 5000), newerGood } })
+        {
+            var outdated = Compare(Import(3, 10, 5000), prior);
+            Assert.Equal("Partial", SignalTrend.Describe(outdated));
+            Assert.Equal("Clear", outdated.LastVerifiedState);
+            Assert.Equal(row.LastVerifiedAt, outdated.LastVerifiedAt);
+            Assert.Contains("older", outdated.ScopeNote);
+            Assert.Empty(outdated.Added);
+        }
     }
 
     [Theory]

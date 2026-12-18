@@ -207,10 +207,16 @@ public static class FindingHistory
         // A later crawl can import an older field-data export. Keep the latest measurement
         // per URL, device and metric, including good periods before the first poor import.
         var latest = new Dictionary<Key, DateTimeOffset>();
+        var lastGood = new Dictionary<Key, DateTimeOffset>();
         foreach (var run in ordered)
         {
             var coverage = new Coverage(run);
             var positives = Observations(run, coverage);
+            foreach (var metric in SignalChecks.CruxPeriods(run).Where(m => !m.Poor))
+            {
+                var key = new Key("poor-crux", metric.Subject, metric.Page);
+                if (metric.End > lastGood.GetValueOrDefault(key)) lastGood[key] = metric.End;
+            }
             foreach (var (key, period) in coverage.Periods)
                 if (period > latest.GetValueOrDefault(key)) latest[key] = period;
             foreach (var (key, positive) in positives)
@@ -238,6 +244,8 @@ public static class FindingHistory
         foreach (var (key, track) in tracks)
         {
             track.Stale = !now.IsFresh(key, latest);
+            if (track.Stale && lastGood.TryGetValue(key, out var good) && good == latest[key])
+                track.Cleared = good;
             if (track.Current == null)
                 track.Removed = !track.Stale && now.Clear(key, track.Previous!);
         }
@@ -258,6 +266,8 @@ public static class FindingHistory
             : before.Length > 0 ? "Persistent"
             : tracks.Any(t => t.Current != null && t.Previous != null) ? "Regression"
             : tracks.Where(t => t.Current != null).All(t => t.Cleared != null) ? "New" : "Baseline";
+        var stale = tracks.Any(t => t.Current != null && t.Stale);
+        if (stale) status = "Partial";
         var oldPages = Pages(before);
         var pages = Pages(active);
         var reference = active.FirstOrDefault() ?? before.FirstOrDefault() ?? deferred[0];
@@ -266,11 +276,13 @@ public static class FindingHistory
         var incomplete = tracks.Any(t => t.Current != null && (t.Stale || t.Cleared == null &&
             (t.Previous == null || !Comparable(t.Current, t.Previous))));
         var notes = new List<string>();
+        if (stale) notes.Add("An imported CrUX period is older than the latest saved measurement.");
         if (incomplete && status != "Baseline") notes.Add("Some current pages lack a comparable prior check.");
         if (deferred.Length > 0) notes.Add("Comparable recheck unavailable. Review the saved inputs and crawl coverage.");
         if (status == "Baseline") notes.Add("First comparable observation.");
         if (gaps > 0) notes.Add($"History gap ({gaps} unreadable or missing snapshots).");
-        var lastClear = status == "Unverified" && before.Length == 0;
+        var lastClear = before.Length == 0 && (status == "Unverified" ||
+            stale && tracks.All(t => t.Stale && t.Cleared != null));
         var verified = tracks.Where(t => t.Current != null)
             .Select(t => t.Stale ? t.Previous ?? t.Current! : t.Current!).ToArray();
         var last = lastClear ? tracks.Max(t => t.Cleared) : status == "Resolved" ? at :
@@ -279,7 +291,7 @@ public static class FindingHistory
             last == default(DateTimeOffset) ? null : last,
             status == "Baseline" ? null : oldPages.Count, pages.Count,
             incomplete || deferred.Length > 0 ? null : pages.Count - oldPages.Count,
-            status == "Baseline" ? [] : Subjects(active).Except(Subjects(before)).ToArray(),
+            status == "Baseline" || stale ? [] : Subjects(active).Except(Subjects(before)).ToArray(),
             Subjects(cleared).Except(Subjects(active)).Except(Subjects(deferred)).ToArray(), Subjects(deferred), string.Join(" ", notes),
             tracks.Select(t => t.Previous?.Id).OfType<string>().Distinct().Order().ToArray(),
             tracks.Where(t => t.Previous != null).SelectMany(t => t.Previous!.Evidence).ToArray(), reference.Subject, reference.Family, active.Length > 0)

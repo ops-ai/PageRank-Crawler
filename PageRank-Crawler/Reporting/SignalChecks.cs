@@ -158,13 +158,13 @@ internal static class SignalChecks
         yield return ("CLS", row.ClsP75, 0.25m, "");
     }
 
-    internal static IEnumerable<(string Page, string Subject, DateTimeOffset End)> CruxPeriods(RunSnapshot run)
+    internal static IEnumerable<(string Page, string Subject, DateTimeOffset End, bool Poor)> CruxPeriods(RunSnapshot run)
     {
         foreach (var row in run.OptionalImports?.Crux ?? [])
             if (Exact(row))
                 foreach (var metric in Metrics(row))
                     if (metric.Value >= 0)
-                        yield return (row.Page, $"{row.FormFactor} {metric.Metric}", End(row));
+                        yield return (row.Page, $"{row.FormFactor} {metric.Metric}", End(row), metric.Value > metric.Limit);
     }
 
     internal static bool CanRecheckCrux(RunSnapshot run, FindingEvidence previous, bool later) =>
