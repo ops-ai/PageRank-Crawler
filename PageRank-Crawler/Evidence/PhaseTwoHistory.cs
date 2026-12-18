@@ -19,6 +19,7 @@ internal static class PhaseTwoHistory
         string[] Videos,
         string[] Shingles,
         string[] Alternates,
+        bool AlternatesComplete,
         string[] Dates,
         Dictionary<string, int> Internal,
         Dictionary<string, int> External
@@ -106,6 +107,9 @@ internal static class PhaseTwoHistory
                         .Select(r => r.Values["url"] + " " + r.Values.GetValueOrDefault("language"))
                         .Distinct()
                         .ToArray(),
+                    !doc.SampleLimitReached && p.Document?.Raw?.SampleLimitReached != true
+                        && p.Http?.BodyTruncated != true && p.Http?.TextTruncated != true
+                        && !p.Study.Any(a => a.Kind == "alternate" && a.Source == "sitemap"),
                     doc.Dates.Select(d => d.Value).Order(StringComparer.Ordinal).ToArray(),
                     links[p.Url]
                         .Where(l => !l.External)
@@ -291,6 +295,26 @@ internal static class PhaseTwoHistory
                     eligible.First(s => s.Videos.Contains(v)).Time.ToUnixTimeSeconds()
                 );
                 page.Study.Add(h);
+            }
+            // A response timestamp cannot date a link change. Bound changes between
+            // complete comparable captures. Sitemap coverage is independent of the page.
+            if (now.Mode.Length > 0 && now.AlternatesComplete && now.BodyComplete
+                && now.Time == currentTimes[url])
+            {
+                var complete = eligible.Where(s => s.AlternatesComplete && s.BodyComplete
+                    && s.Time != default).ToArray();
+                for (var i = complete.Length - 1; i > 0; i--)
+                {
+                    if (complete[i].Alternates.ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(complete[i - 1].Alternates))
+                        continue;
+                    foreach (var link in page.Study.Where(a => a.Kind == "alternate"))
+                    {
+                        link.Put("lastModifiedAfterMs", complete[i - 1].Time.ToUnixTimeMilliseconds());
+                        link.Put("lastModifiedMs", complete[i].Time.ToUnixTimeMilliseconds());
+                    }
+                    break;
+                }
             }
             foreach (var key in now.Alternates)
             {

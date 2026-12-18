@@ -481,16 +481,6 @@ internal static class PhaseTwoAnalysis
             var b = Analysis.DomainNames.Registrable(new Uri(target).IdnHost);
             if (a != null && b != null)
                 r.Put("crossDomain", a != b);
-            if (page.Http?.ResponseHeaders.TryGetValue("Last-Modified", out var mod) == true)
-                if (
-                    DateTimeOffset.TryParse(
-                        mod.FirstOrDefault(),
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.AssumeUniversal,
-                        out var modified
-                    )
-                )
-                    r.Put("lastModifiedMs", modified.ToUnixTimeMilliseconds());
             if (pages.TryGetValue(target, out var dest) && dest.StatusCode != 0)
             {
                 r.Put("targetStatus", dest.StatusCode);
