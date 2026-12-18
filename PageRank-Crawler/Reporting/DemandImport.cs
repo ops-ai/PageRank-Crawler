@@ -13,7 +13,12 @@ internal sealed record DemandExport(string Source, string Market, string Languag
 internal sealed record DemandScope(string Source, string Market, string Language, string Device, string SiteDomain);
 internal sealed record DemandTerm(string Query, string Canonical, int? Volume, string VolumeSource,
     string Cluster, string Intent, string Action, string Reference);
-internal sealed record Ranking(string Query, string Domain, string Url, int? Position, string Reference);
+internal sealed record Ranking(string Query, string Domain, string Url, int? Position, string Reference)
+{
+    internal bool IsOwned(DemandScope scope) => Domain == scope.SiteDomain ||
+        Domain.EndsWith("." + scope.SiteDomain, StringComparison.Ordinal);
+}
+
 internal sealed record DemandSample(DemandScope Scope, DateOnly Captured, DemandTerm[] Terms,
     Ranking[] Rankings, RunSnapshot? Search, string[] Paths, string RankingFile);
 

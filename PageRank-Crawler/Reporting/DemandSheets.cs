@@ -80,7 +80,8 @@ internal static class DemandSheets
                 x.term.Term.Intent, EditorialPlan = x.term.Term.Action, x.term.Term.Reference, x.scope.Source, x.scope.Market,
                 x.scope.Language, x.scope.Device, x.scope.SiteDomain, Captured = Date(x.sample),
                 SearchSource = x.sample.Search?.Gsc?.Source, Start = x.sample.Search?.Gsc?.StartDate,
-                End = x.sample.Search?.Gsc?.EndDate, PreviewOnly = graph.Preview
+                End = x.sample.Search?.Gsc?.EndDate, PreviewOnly = graph.Preview,
+                OwnedRankAlignment = x.term.Owned.Alignment, OwnedRankingUrls = Join(x.term.Owned.Leaders.Select(r => r.Url))
             }, limit: limit);
         ExcelReport.Add(package, "Demand Landing Pages",
             from x in rows
@@ -89,36 +90,34 @@ internal static class DemandSheets
             {
                 pair.Query, pair.Page, TestedPage = graph.Map(pair.Page), x.term.Preferred,
                 pair.Impressions, pair.Clicks, Position = pair.Position > 0 ? pair.Position : (double?)null,
-                Leader = x.term.Leaders.Contains(pair.Page), SearchSource = x.sample.Search?.Gsc?.Source,
+                Leader = pair.Impressions > 0 && x.term.Leaders.Contains(pair.Page), SearchSource = x.sample.Search?.Gsc?.Source,
                 Start = x.sample.Search?.Gsc?.StartDate, End = x.sample.Search?.Gsc?.EndDate,
                 x.scope.Source, x.scope.Market, x.scope.Language, x.scope.Device, x.scope.SiteDomain, Captured = Date(x.sample)
             }, "No paired GSC rows for these scopes. Property totals do not establish landing pages.", limit);
 
         ExcelReport.Add(package, "Competitor Gaps",
             from x in rows
-            let owner = x.term.Rankings.FirstOrDefault(r => r.Position != null && IsOwn(r, x.scope))
-            let peer = x.term.Rankings.FirstOrDefault(r => r.Position != null && !IsOwn(r, x.scope))
+            let owner = x.term.Owned.Leaders.FirstOrDefault()
+            let peer = x.term.Rankings.FirstOrDefault(r => r.Position != null && !r.IsOwned(x.scope))
             from rank in x.term.Rankings.DefaultIfEmpty()
             let prior = rank == null ? null : x.analysis.OlderRanks.GetValueOrDefault((rank.Query, rank.Domain, rank.Url))
             select new
             {
-                x.term.Term.Query, x.term.Preferred, ObservedPeerLeader = peer?.Url, ObservedOwnLeader = owner?.Url,
-                Review = peer == null ? "No peer rank observed. Verify export coverage."
+                x.term.Term.Query, x.term.Preferred, ObservedPeerLeader = peer?.Url, ObservedOwnLeader = Join(x.term.Owned.Leaders.Select(r => r.Url)),
+                Review = x.term.Owned.Review ?? (peer == null ? "No peer rank observed. Verify export coverage."
                     : owner == null ? "Own position unknown. Check coverage and compare the peer answer to the preferred page."
                     : peer.Position < owner.Position ? "Peer ahead. Compare intent and useful details before revising."
-                    : "Monitor observed competitors.",
+                    : "Monitor observed competitors."),
                 Domain = rank?.Domain, RankingUrl = rank?.Url, Position = rank?.Position,
                 Status = rank == null ? "No ranking row" : rank.Position == null ? "Reported lost" : "Ranked",
                 PriorCapture = Date(x.analysis.Previous), PriorPosition = prior?.Position,
                 PositionChange = rank?.Position - prior?.Position, PriorReference = prior?.Reference,
                 Reference = rank?.Reference ?? x.sample.RankingFile, KeywordReference = x.term.Term.Reference,
-                x.scope.Source, x.scope.Market, x.scope.Language, x.scope.Device, x.scope.SiteDomain, Captured = Date(x.sample)
+                x.scope.Source, x.scope.Market, x.scope.Language, x.scope.Device, x.scope.SiteDomain, Captured = Date(x.sample),
+                OwnedRankAlignment = x.term.Owned.Alignment, MappedOwnedLeaders = Join(x.term.Owned.MappedUrls)
             }, limit: limit);
         WorkbookNavigation.GoTo(package.Workbook.Worksheets["Topic Authority"].Cells["H1"], "Demand Communities", "Demand groups");
     }
-
-    private static bool IsOwn(Ranking rank, DemandScope scope) => rank.Domain == scope.SiteDomain ||
-        rank.Domain.EndsWith("." + scope.SiteDomain, StringComparison.Ordinal);
 
     private static string Join(IEnumerable<string> values) => string.Join("\n", values.Order(StringComparer.Ordinal));
     private static string? Date(DemandSample? sample) => sample?.Captured.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);

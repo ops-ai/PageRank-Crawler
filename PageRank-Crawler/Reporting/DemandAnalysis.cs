@@ -6,9 +6,29 @@ namespace PageRank_Crawler.Reporting;
 internal sealed record PageComparison(string ComparedWith, string Url, string Evidence, double? ContentOverlap, double? QueryOverlap,
     string Finding, string Action);
 
+internal sealed record OwnedRanking(Ranking[] Leaders, string[] MappedUrls, string Alignment, string? Review)
+{
+    internal static OwnedRanking Compare(Ranking[] ranks, DemandScope scope, string owner, DemandCommunities graph)
+    {
+        var owned = ranks.Where(r => r.Position != null && r.IsOwned(scope)).ToArray();
+        if (owned.Length == 0) return new([], [], "Unknown · no current owned rank", null);
+        var best = owned.Min(r => r.Position);
+        var leaders = owned.Where(r => r.Position == best).ToArray();
+        var mapped = leaders.Select(r => new Uri(r.Url))
+            .Select(uri => graph.Map(uri.GetLeftPart(UriPartial.Authority) + uri.PathAndQuery)).Distinct().ToArray();
+        if (owner == "") return new(leaders, mapped, "Unknown · no preferred URL", "Choose a preferred destination.");
+        var origin = new Uri(owner).GetLeftPart(UriPartial.Authority);
+        if (mapped.Any(url => new Uri(url).GetLeftPart(UriPartial.Authority) != origin))
+            return new(leaders, mapped, "Unknown · incomparable origins", "Verify the baseline and URL mapping.");
+        if (!mapped.Contains(owner))
+            return new(leaders, mapped, "Unintended owned ranking", "Compare the owned ranking URL with the preferred destination and verify intent.");
+        return new(leaders, mapped, leaders.Length == 1 ? "Preferred leads" : "Preferred among tied leaders", null);
+    }
+}
+
 internal sealed record DemandAssessment(DemandTerm Term, int? CountedVolume, string VolumeEvidence,
     string Preferred, string TestedUrl, GscQueryRow? Property, GscQueryRow[] Pairs, string[] Leaders,
-    string Alignment, Ranking[] Rankings, string[] Matches, PageComparison[] Comparisons, string PillarAction);
+    string Alignment, OwnedRanking Owned, Ranking[] Rankings, string[] Matches, PageComparison[] Comparisons, string PillarAction);
 
 internal sealed class DemandAnalysis
 {
@@ -27,7 +47,9 @@ internal sealed class DemandAnalysis
         var pages = (search?.Queries ?? []).Where(q => q.Page != "" && search?.Gsc?.Csv == null).ToArray();
         var properties = (search?.PropertyQueries ?? []).Concat((search?.Queries ?? []).Where(q => q.Page == "")).ToLookup(q => q.Query);
         var pairs = pages.ToLookup(q => q.Query);
-        Queries = SimilarityGroups.Partition(graph.Pages, pages.ToLookup(q => graph.Map(q.Page), q => q.Query), "Q", 1);
+        // Keep measured zeroes in the raw table without treating them as landing evidence.
+        var impressions = pages.Where(q => q.Impressions > 0);
+        Queries = SimilarityGroups.Partition(graph.Pages, impressions.ToLookup(q => graph.Map(q.Page), q => q.Query), "Q", 1);
         var targets = plan.Targets.ToDictionary(t => Key(t.Key), t => t.Value);
         var rankings = sample.Rankings.ToLookup(r => r.Query);
         var byKey = sample.Terms.ToLookup(t => Key(t.Query));
@@ -60,11 +82,14 @@ internal sealed class DemandAnalysis
                 var query = term.Query;
                 var preferred = targets.GetValueOrDefault(Key(query)) ?? owners.FirstOrDefault() ?? "";
                 var owner = graph.Map(preferred);
-                var observed = pairs[query].OrderByDescending(q => q.Impressions).ThenByDescending(q => q.Clicks)
+                var allPairs = pairs[query].OrderByDescending(q => q.Impressions).ThenByDescending(q => q.Clicks)
                     .ThenBy(q => q.Page, StringComparer.Ordinal).ToArray();
+                var observed = allPairs.Where(q => q.Impressions > 0).ToArray();
                 var leaders = observed.TakeWhile(q => q.Impressions == observed[0].Impressions && q.Clicks == observed[0].Clicks)
                     .Select(q => q.Page).Distinct().ToArray();
-                var alignment = leaders.Length == 0 ? "No paired GSC observation" : owner == "" ? "No preferred URL"
+                var alignment = allPairs.Length == 0 ? "No paired GSC observation"
+                    : leaders.Length == 0 ? "No positive GSC page impressions"
+                    : owner == "" ? "No preferred URL"
                     : !leaders.Any(url => graph.Map(url) == owner) ? "Unintended leader. Verify the query and destination."
                     : leaders.Length > 1 ? "Preferred among tied leaders" : "Preferred leads";
                 var matches = graph.Matches[Key(query)].Concat(graph.Matches[group.Key]).Distinct().Order(StringComparer.Ordinal).ToArray();
@@ -97,9 +122,10 @@ internal sealed class DemandAnalysis
                     : cluster.Review.Contains("pillar gap", StringComparison.OrdinalIgnoreCase) ? cluster.Review
                     : cluster.Representative != owner ? "Compare the linked representative with the preferred intent."
                     : "Review coverage before expanding this overview.";
+                var ranks = rankings[query].OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.Url, StringComparer.Ordinal).ToArray();
                 Terms.Add(new(term, volume, evidence, preferred, owner,
-                    properties[query].ToArray() is [var one] ? one : null, observed, leaders, alignment,
-                    rankings[query].OrderBy(r => r.Position ?? int.MaxValue).ThenBy(r => r.Url, StringComparer.Ordinal).ToArray(),
+                    properties[query].ToArray() is [var one] ? one : null, allPairs, leaders, alignment,
+                    OwnedRanking.Compare(ranks, sample.Scope, owner, graph), ranks,
                     matches, comparisons.ToArray(), pillar));
             }
         }

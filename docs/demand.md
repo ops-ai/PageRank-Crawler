@@ -48,8 +48,13 @@ gym columbus,90,gym in columbus,Local,Visit,Check place intent
 
 Use Alias of for a confirmed variant of an exact keyword in that file. No
 chains. Variants share one preferred destination, with conflicting choices
-rejected. Case and whitespace normalize for targeting. Punctuation remains
-significant. The report preserves reported volumes and counts a consistent
+rejected. Case and whitespace normalize for demand matching. CSV terms
+retain punctuation, so C# and C++ can have separate volumes. The existing
+search plan validates target keys by their words. It rejects keys that
+reduce to the same words, such as C# and C++. Use separate plans to test
+those two assignments.
+
+The report preserves reported volumes and counts a consistent
 volume once per explicit alias or case/spacing group per capture. Conflicts
 leave the counted volume blank. Providers can group other variants such as
 singulars and plurals. **Do not sum these estimates as a market total.**
@@ -108,12 +113,21 @@ from country-specific evidence.
    hit can reflect keyword capture. Verify Page Stats and Link Detail.
 4. In **Keyword Competition**, compare the preferred destination or first
    available candidate with each alternative. Inspect **Demand Landing Pages**
-   for original URLs, clicks, impressions and average positions. Most
-   impressions leads, then most clicks. Exact ties remain visible. Property
+   for original URLs, clicks, impressions and average positions. Measured
+   zeroes remain visible here. Only page pairs with positive impressions
+   contribute to GSC leaders, competition and query groups. The highest
+   impression count leads, then most clicks. Exact ties remain visible. Property
    metrics repeat across candidate comparisons. Never sum those rows or
    infer property totals from page observations.
 5. **Competitor Gaps** shows the best returned peer and owned ranking plus
-   each source URL. Change is current minus previous position for the same
+   each source URL. OwnedRankAlignment compares the best currently ranked
+   owned URLs with the preferred destination independently of GSC. Review
+   any mismatch even if the owned page outranks its peers. The report
+   preserves ties and maps redirects and baseline paths before comparison.
+   Missing targets, absent or lost-only owned ranks, and origins that remain
+   different after mapping leave alignment unknown.
+
+   Change is current minus previous position for the same
    provider, scope, exact query, domain and URL in adjacent supplied captures.
    Negative indicates improvement. Check coverage before attributing gaps.
 

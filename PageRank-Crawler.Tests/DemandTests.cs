@@ -250,4 +250,86 @@ public sealed class DemandTests : IDisposable
         Assert.Empty(graph.Content.Membership);
         Assert.Equal(2, graph.Matches["FITNESS CLUB"].Count());
     }
+
+    [Fact]
+    public void Zero_impressions_stay_in_raw_evidence_without_creating_leaders_or_competition()
+    {
+        Write("terms.csv", "Keyword,Monthly searches\ngym,15\ngym near me,3");
+        Write("search.csv", """
+            Query,Page,Impressions,Clicks,Position,Start,End
+            gym,https://example.test/store,0,0,,2025-12-01,2025-12-31
+            gym near me,https://example.test/Store,2,0,6,2025-12-01,2025-12-31
+            gym near me,https://example.test/store,0,0,,2025-12-01,2025-12-31
+            """);
+        var run = Pages();
+        run.KeywordHits.Clear();
+        var inputs = Load(run, Default with { Gsc = "search.csv" });
+        var analysis = new DemandAnalysis(inputs.Demand.Single(), null, new(run, inputs), inputs);
+        Assert.Empty(analysis.Queries.Membership);
+        Assert.Empty(analysis.Queries.Features[Alternate]);
+        var zero = Assert.Single(analysis.Terms, t => t.Term.Query == "gym");
+        Assert.Empty(zero.Leaders);
+        Assert.Equal(0, Assert.Single(zero.Pairs).Impressions);
+        Assert.Equal("No positive GSC page impressions", zero.Alignment);
+        var mixed = Assert.Single(analysis.Terms, t => t.Term.Query == "gym near me");
+        Assert.Equal(Preferred, Assert.Single(mixed.Leaders));
+        Assert.All(analysis.Terms, t => Assert.Equal("No second candidate", Assert.Single(t.Comparisons).Evidence));
+        var path = Path.Combine(directory.FullName, "zeros.xlsx");
+        ExcelReport.WriteCopies(run, [path], new() { Search = inputs, Mode = LocationMode.Off });
+        using var book = new ExcelPackage(new FileInfo(path));
+        var raw = book.Workbook.Worksheets["Demand Landing Pages"];
+        Assert.Equal("0", raw.Cells["E2"].Text);
+        Assert.False(raw.Cells["H2"].GetValue<bool>());
+        Assert.True(raw.Cells["H3"].GetValue<bool>());
+        Assert.False(raw.Cells["H4"].GetValue<bool>());
+    }
+
+    [Fact]
+    public void Owned_leader_mismatch_is_visible_without_GSC_even_when_a_peer_ranks_lower()
+    {
+        Write("terms.csv", "Keyword,Monthly searches\ngym,15");
+        Write("ranks.csv", """
+            Query,Domain,Position,Ranking URL
+            gym,example.test,2,https://example.test/store
+            gym,peer.test,6,https://peer.test/Gym
+            gym,example.test,8,https://example.test/Store
+            """);
+        var run = Pages();
+        var inputs = Load(run, Default with { Rankings = "ranks.csv" });
+        var path = Path.Combine(directory.FullName, "owned.xlsx");
+        ExcelReport.WriteCopies(run, [path], new() { Search = inputs, Mode = LocationMode.Off });
+        using var book = new ExcelPackage(new FileInfo(path));
+        var competition = book.Workbook.Worksheets["Keyword Competition"];
+        Assert.Equal("No paired GSC observation", competition.Cells["C2"].Text);
+        Assert.Equal("Unintended owned ranking", competition.Cells["AC2"].Text);
+        Assert.Equal(Alternate, competition.Cells["AD2"].Text);
+        var gaps = book.Workbook.Worksheets["Competitor Gaps"];
+        Assert.Equal("Unintended owned ranking", gaps.Cells["V2"].Text);
+        Assert.Equal(Alternate, gaps.Cells["W2"].Text);
+        Assert.Contains("preferred destination", gaps.Cells["E2"].Text);
+    }
+
+    [Fact]
+    public void Owned_rank_alignment_honors_baseline_redirects_exact_queries_ties_and_unknowns()
+    {
+        const string production = "https://live.test";
+        var run = Pages();
+        var plan = new SearchInputs
+        {
+            Baseline = new() { StartUrl = production + "/" },
+            Redirects = new() { [production + "/old"] = Preferred }
+        };
+        var graph = new DemandCommunities(run, plan);
+        var scope = new DemandScope("Research", "US", "en", "unknown", "live.test");
+        Ranking Row(string url, int? position = 1) => new("gym", "live.test", url, position, "ranks.csv:2");
+        OwnedRanking Compare(params Ranking[] ranks) => OwnedRanking.Compare(ranks, scope, Preferred, graph);
+        Assert.Equal("Preferred leads", Compare(Row(production + "/Store")).Alignment);
+        Assert.Equal("Preferred leads", Compare(Row(production + "/old")).Alignment);
+        Assert.Equal("Preferred among tied leaders", Compare(Row(production + "/Store"), Row(production + "/Wrong")).Alignment);
+        Assert.Equal("Unintended owned ranking", Compare(Row(production + "/Store?other")).Alignment);
+        Assert.StartsWith("Unknown", Compare(Row("https://blog.live.test/Store")).Alignment);
+        Assert.StartsWith("Unknown", Compare(Row(production + "/Store", null)).Alignment);
+        Assert.StartsWith("Unknown", Compare().Alignment);
+        Assert.StartsWith("Unknown", OwnedRanking.Compare([Row(production + "/Store")], scope, "", graph).Alignment);
+    }
 }
