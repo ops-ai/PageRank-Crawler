@@ -160,6 +160,14 @@ public class VisibilityAnalysisTests
     }
 
     [Fact]
+    public void Browser_and_search_imports_use_the_crawled_page_identity()
+    {
+        var normalizer = new UrlNormalizer(new Uri(A), ["utm_campaign"]);
+        Assert.Equal(A, BrowserProbe.Destination(A + "?utm_campaign=promo#details", normalizer));
+        Assert.Equal(B, BrowserProbe.Destination(B + "#other", normalizer));
+    }
+
+    [Fact]
     public void Comparable_search_slices_and_actual_listings_preserve_distinct_evidence_after_reimport()
     {
         var run = Run();
@@ -203,7 +211,13 @@ public class VisibilityAnalysisTests
             r.Findings,
             f => f.Check == 10 && f.Source == "observed results" && !f.Evidence.Contains(B)
         );
-        var import = new GscImport { VisibilitySlices = plan.Search, Source = "api" };
+        var import = new GscImport
+        {
+            VisibilitySlices = plan.Search.Select(s => s with { Page = s.Page + "?utm_campaign=promo" }).ToList(),
+            Source = "api"
+        };
+        GscInsights.KeepCrawledHosts(import, new UrlNormalizer(new Uri(A), ["utm_campaign"]));
+        Assert.Equal(A, import.VisibilitySlices[0].Page);
         VisibilityAnalysis.ApplyGsc(run, import);
         VisibilityAnalysis.ApplyGsc(run, import);
         Assert.Single(r.Findings, f => f.Check == 8 && f.Source == "GSC import: export");

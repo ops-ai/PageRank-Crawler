@@ -12,6 +12,7 @@ public class ColumbusVisibilityTests
 
     [Theory]
     [InlineData("single", true)]
+    [InlineData("closed with seconds", true)]
     [InlineData("flat address", true)]
     [InlineData("two branches", false)]
     [InlineData("unresolved sibling", false)]
@@ -57,6 +58,10 @@ public class ColumbusVisibilityTests
             .AsObject();
         switch (scenario)
         {
+            case "closed with seconds":
+                node["openingHoursSpecification"]!["opens"] = "00:00:00";
+                node["openingHoursSpecification"]!["closes"] = "00:00:00";
+                break;
             case "two branches":
             case "unresolved sibling":
             case "plain text sibling":
@@ -125,6 +130,7 @@ public class ColumbusVisibilityTests
         var finding = Assert.Single(run.Visibility!.Findings, r => r.Check == 1);
         Assert.Contains(
             scenario == "dated holiday schedule" ? "rendered page 09:00-15:00"
+                : scenario == "closed with seconds" ? "rendered page closed"
                 : found ? "rendered page 07:00-20:00"
                 : "rendered page unknown",
             finding.Evidence
