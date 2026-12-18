@@ -1,3 +1,4 @@
+using Microsoft.VisualBasic.FileIO;
 using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Analysis;
@@ -11,60 +12,52 @@ public sealed class WhatIfRow
     public double After { get; set; }
 
     public double Delta { get; set; }
+    public int? DepthBefore { get; set; }
+    public int? DepthAfter { get; set; }
+    public string Estimate { get; set; } = "";
 }
 
 public static class WhatIfEngine
 {
     public static IReadOnlyList<WhatIfRow> Apply(RunSnapshot snapshot, IEnumerable<(string Action, string From, string To)> edits, ICollection<string> warnings)
     {
-        var pages = snapshot.Pages.Where(page => page.Indexable).ToDictionary(page => page.Url, StringComparer.Ordinal);
-        var edges = RankGraph.IndexableEdges(snapshot)
-            .GroupBy(edge => (edge.From, edge.To))
-            .ToDictionary(group => group.Key, group => group.Sum(edge => edge.Weight));
-
-        foreach (var (action, from, to) in edits)
+        var graph = new SimulationGraph(snapshot);
+        var selected = new List<LinkEdit>();
+        foreach (var group in edits.GroupBy(edit => (edit.From, edit.To)))
         {
-            if (!pages.ContainsKey(from) || !pages.ContainsKey(to))
-            {
-                warnings.Add($"Skipped {action} {from} -> {to} because both URLs must be indexable pages in the latest crawl");
-                continue;
-            }
-
-            var key = (from, to);
-            if (action.Equals("remove", StringComparison.OrdinalIgnoreCase))
-                edges.Remove(key);
-            else if (action.Equals("add", StringComparison.OrdinalIgnoreCase))
-                edges.TryAdd(key, 1);
+            var (from, to) = group.Key;
+            var actions = group.Select(e => e.Action.Trim().ToLowerInvariant()).Distinct().ToArray();
+            var edit = new LinkEdit(actions[0], from, to);
+            var problem = actions.Length > 1 ? "conflicting actions" : graph.Problem(edit);
+            if (problem != null)
+                warnings.Add($"Skipped {from} -> {to} ({problem}).");
             else
-                warnings.Add($"Unknown action \"{action}\"");
+                selected.Add(edit);
         }
 
-        var after = PageRankMath.Compute(pages.Keys.ToList(), edges.Select(pair => (pair.Key.From, pair.Key.To, pair.Value)).ToList());
-        return pages.Values
-            .Select(page => new WhatIfRow
-            {
-                Url = page.Url,
-                Before = page.IndexablePageRank,
-                After = after.GetValueOrDefault(page.Url),
-                Delta = after.GetValueOrDefault(page.Url) - page.IndexablePageRank
-            })
-            .OrderByDescending(row => Math.Abs(row.Delta))
-            .ToList();
+        var before = graph.Before;
+        var after = graph.Evaluate(selected);
+        return before.Rank.Select(pair => new WhatIfRow
+        {
+            Url = pair.Key, Before = pair.Value, After = after.Rank[pair.Key], Delta = after.Rank[pair.Key] - pair.Value,
+            DepthBefore = before.Depth.TryGetValue(pair.Key, out var old) ? old : null,
+            DepthAfter = after.Depth.TryGetValue(pair.Key, out var current) ? current : null,
+            Estimate = graph.Graph.Preview ? "Local noindex preview" : "Local indexable HTML"
+        }).OrderByDescending(row => Math.Abs(row.Delta)).ThenBy(row => row.Url, StringComparer.Ordinal).ToList();
     }
 
     public static List<(string Action, string From, string To)> ReadCsv(string path)
     {
         var edits = new List<(string Action, string From, string To)>();
-        foreach (var line in File.ReadLines(path))
+        using var parser = new TextFieldParser(path);
+        parser.SetDelimiters(",");
+        while (!parser.EndOfData)
         {
-            if (string.IsNullOrWhiteSpace(line) || line.StartsWith("action", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var parts = line.Split(',', 3, StringSplitOptions.TrimEntries);
-            if (parts.Length == 3)
-                edits.Add((parts[0], parts[1], parts[2]));
+            if (parser.ReadFields() is not [var action, var from, var to])
+                throw new InvalidDataException("Each edit must have action,from,to. Quote URLs containing commas.");
+            if (action.Equals("action", StringComparison.OrdinalIgnoreCase)) continue;
+            edits.Add((action, from, to));
         }
-
         return edits;
     }
 }
