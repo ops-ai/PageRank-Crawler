@@ -40,6 +40,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
             Links = links,
             Patterns = crawl.Patterns.ToList(),
             Duplicates = FindDuplicates(crawl.Pages, pages),
+            Keywords = keywords.Select(k => k.Trim()).Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
             KeywordHits = KeywordAnalyzer.Analyze(crawl.Pages, links, keywords)
         };
 
@@ -54,7 +55,8 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         return snapshot;
     }
 
-    public static void ApplyScores(RunSnapshot snapshot, IReadOnlyDictionary<string, (double PageRank, double IndexablePageRank)> scores, IReadOnlyCollection<string> keywords)
+    public static void ApplyScores(RunSnapshot snapshot, IReadOnlyDictionary<string, (double PageRank, double IndexablePageRank)> scores,
+        IReadOnlyCollection<string> keywords, bool rawPageRankComputed = true)
     {
         foreach (var page in snapshot.Pages)
         {
@@ -63,6 +65,9 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
 
             page.PageRank = score.PageRank;
             page.IndexablePageRank = score.IndexablePageRank;
+            // With no LINKS, Neo4j returns the local raw score it was given.
+            if (rawPageRankComputed) page.PageRankSource = "Neo4j";
+            if (page.Indexable) page.IndexablePageRankSource = "Neo4j";
         }
 
         IssueDetector.RefreshRankIssues(snapshot, keywords);
@@ -200,6 +205,8 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         {
             page.PageRank = raw.GetValueOrDefault(page.Url);
             page.IndexablePageRank = indexable.GetValueOrDefault(page.Url);
+            page.PageRankSource = "Local";
+            if (page.Indexable) page.IndexablePageRankSource = "Local";
         }
     }
 

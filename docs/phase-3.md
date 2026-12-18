@@ -22,7 +22,7 @@ export PAGERANK_Crawl__Imports__Merchant=/data/merchant.csv
 dotnet run --project PageRank-Crawler -- crawl https://wash.example/
 ~~~
 
-The crawl reads the files locally. The snapshot stores the input filenames, retained observations and comparison evidence. The **Phase 3 Fields** worksheet lists all 11 keys, including inputs that were omitted and measurements with no matching data. **CrUX Observations** and **Merchant Offers** show the first 10,000 associations or offers. The index counts and snapshot cover all retained rows. **Registry Events** shows the record for the start URL’s registrable domain. Legacy snapshots without optional-import evidence keep their existing report layout.
+The crawl reads the files locally. The snapshot stores the input filenames, retained observations and comparison evidence. The **Data Sources** worksheet lists all 11 keys, including inputs that were omitted and measurements with no matching data. **CrUX Observations** and **Merchant Offers** show the first 10,000 associations or offers. TotalRows counts retained records per source before sampling. Observations counts matches per mapping. Each file name and snapshot path identifies the source. **Registry Events** shows the record for the start URL’s registrable domain. Snapshots without optional-import evidence omit these sheets. Crawl Summary identifies the coverage gap.
 
 ### CrUX responses
 

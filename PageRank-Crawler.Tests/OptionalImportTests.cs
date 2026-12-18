@@ -416,7 +416,7 @@ public class OptionalImportTests
             var file = Path.Combine(dir.FullName, "report.xlsx");
             ExcelReport.Write(saved, file);
             using var book = new ExcelPackage(new FileInfo(file));
-            Assert.Equal(12, book.Workbook.Worksheets["Phase 3 Fields"].Dimension.End.Row);
+            Assert.Equal(11, book.Workbook.Worksheets["Data Sources"].Dimension.End.Row - 1);
             var cruxSheet = book.Workbook.Worksheets["CrUX Observations"];
             Assert.Equal(3, cruxSheet.Dimension.End.Row);
             Assert.Equal("2024-02-02", cruxSheet.Cells["E2"].Text);

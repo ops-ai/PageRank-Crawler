@@ -1,4 +1,6 @@
 using System.Net;
+using OfficeOpenXml;
+using PageRank_Crawler.Reporting;
 using System.Text;
 using PageRank_Crawler.Analysis;
 using PageRank_Crawler.Configuration;
@@ -142,6 +144,19 @@ public class EndToEndCrawlTests
         Assert.Equal(store.WordCount, store.RawWordCount);
         Assert.True(store.RawWordCount > 10);
         Assert.Equal("", store.Error);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "fixture.xlsx");
+            ExcelReport.Write(snapshot, path);
+            using var workbook = new ExcelPackage(new FileInfo(path));
+            var sheets = workbook.Workbook.Worksheets;
+            Assert.Equal(snapshot.Issues.Count, sheets["Issue Detail"].Tables[0].Address.End.Row - 1);
+            Assert.Equal(snapshot.Links.Count, sheets["Link Detail"].Tables[0].Address.End.Row - 1);
+            Assert.Contains(sheets["Affected Pages"].Cells, cell => cell.Text == "redirect-chain");
+            Assert.Contains(sheets["Measurement Samples"].Cells, cell => cell.Text == actualEngine);
+        }
+        finally { folder.Delete(true); }
         var slashless = snapshot.Pages.Single(page => page.Url.EndsWith("/store", StringComparison.Ordinal));
         Assert.Equal(308, slashless.StatusCode);
         Assert.Equal(store.Url, slashless.IndexableTarget);

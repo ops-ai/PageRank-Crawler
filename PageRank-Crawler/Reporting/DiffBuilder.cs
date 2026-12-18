@@ -59,6 +59,8 @@ public static class DiffBuilder
         var before = older.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
         var after = newer.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
         var result = new DiffResult();
+        var oldRanks = new PageRankDisplay(older.Pages);
+        var newRanks = new PageRankDisplay(newer.Pages);
 
         foreach (var page in newer.Pages.Where(page => !before.ContainsKey(page.Url)))
             result.Added.Add(ToPage(page));
@@ -106,14 +108,16 @@ public static class DiffBuilder
                             AddChange(result, page.Url, "phase2." + key, a, b);
                 }
             }
-            var delta = page.IndexablePageRank - previous.IndexablePageRank;
+            if (oldRanks.Indexable(previous) is not { } from || newRanks.Indexable(page) is not { } to)
+                continue;
+            var delta = to.Share - from.Share;
             if (Math.Abs(delta) > 0.000001)
             {
                 result.Movers.Add(new RankMove
                 {
                     Url = page.Url,
-                    Before = previous.IndexablePageRank,
-                    After = page.IndexablePageRank,
+                    Before = from.Share,
+                    After = to.Share,
                     Delta = delta
                 });
             }

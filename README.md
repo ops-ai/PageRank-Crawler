@@ -56,7 +56,7 @@ The crawler reads `robots.txt` as Googlebot, seeds URLs from any sitemaps listed
 
 Outputs:
 
-- `{host}.xlsx` in the working directory. The first sheet is **Issues**, ordered by PageRank and impressions.
+- `{host}.xlsx` in the working directory. Open **Fix First** for ranked repairs and **Needs Review** for decisions that need confirmation.
 - `runs/{host}/{timestamp}/snapshot.json` and a copy of the workbook. Screenshots of rendered pages go in `screens/` when `TakeScreenshots` is true.
 
 Override settings with `appsettings.local.json` (gitignored) or environment variables such as `PAGERANK_Crawl__MaxPages` and `PAGERANK_Neo4j__Password`.
@@ -73,9 +73,23 @@ The default user agent is Googlebot Smartphone. A CDN that checks Googlebot's IP
 
 ```bash
 dotnet run --project PageRank-Crawler -- gsc
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json replay.xlsx
 dotnet run --project PageRank-Crawler -- diff
 dotnet run --project PageRank-Crawler -- whatif edits.csv
 ```
+
+Use `report <snapshot.json> <output.xlsx> [--locations off|cities|neighborhoods] [--neighborhoods <file>]` to rebuild a workbook offline from a specific capture, including an older snapshot. Relative paths start in the current directory. Choose a separate `.xlsx` file. The command reopens the staged workbook to validate it before replacing any existing report. It leaves the snapshot untouched, skips the browser and Neo4j, and uses saved data and any local overrides. Only an explicit `--refresh-geography` permits a map download during replay.
+
+A crawl saves the snapshot before publishing two matching workbooks. A Search Console refresh updates that same run, including its saved snapshot. A late older crawl updates its own archive only. Replay writes one workbook and uses earlier same-host snapshots from the capture's runs tree when available. Edits made inside Excel are lost on regeneration. Keep manual choices in the neighborhood JSON and save any annotated workbook separately.
+
+If publication fails after the snapshot is saved, close the locked workbook or correct the reported input error. Rebuild the archived copy first. For the newest run only, also rebuild the current copy from the same snapshot and inventory. Run these commands from the original working directory, substituting the saved run, host and file paths. Use `--locations neighborhoods` to replay automatic discovery with saved points.
+
+```bash
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json runs/example.com/20260101-120000/example.com.xlsx --neighborhoods neighborhoods.json
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json example.com.xlsx --neighborhoods neighborhoods.json
+```
+
+If another run has become current, replay that newer snapshot for the current workbook. Keep historical reviews under separate names.
 
 `diff` compares the two newest snapshots for a host (`diff example.com`) or two `snapshot.json` paths. `whatif` reads a CSV and recomputes indexable PageRank without crawling again:
 
@@ -84,6 +98,59 @@ action,from,to
 add,https://example.com/about,https://example.com/locations/dallas
 remove,https://example.com/locations/dallas,https://example.com/locations/dallas?page=2
 ```
+
+### Choose location planning at runtime
+
+Append `--locations` to `crawl <url>`, the bare URL shortcut, `gsc` (including CSV imports) or `report`. The choice applies to that invocation. Use the same flag when refreshing a workbook, or set `Crawl:LocationMode` in appsettings.local.json or `PAGERANK_Crawl__LocationMode` in the environment. A command-line choice takes precedence. Crawl Summary records the mode.
+
+| Mode | Workbook behavior |
+| --- | --- |
+| `off` | Omits location planning sheets and skips the neighborhood input file. SEO findings, PageRank, saved visibility evidence and closure checks for broken links are retained. |
+| `cities` | Cities and City Locations group all eligible physical branches by structured locality, region and country code. The planner checks existing directory links and flags gaps for review. No landmark, coordinates, distance limit or three-store cap is needed. Inspect Store Coverage for excluded addresses and ambiguous records. |
+| `neighborhoods` | Discover named neighborhoods near eligible locations. Check Neighborhoods, Nearby Stores and optional Neighborhood Queries for recommended links and evidence. No geographic file is required. |
+
+```sh
+dotnet run --project PageRank-Crawler -- crawl https://example.com --locations neighborhoods --keywords keywords.txt
+dotnet run --project PageRank-Crawler -- gsc --csv export --locations neighborhoods
+dotnet run --project PageRank-Crawler -- report snapshot.json local.xlsx --locations neighborhoods --discovery-radius 4 --locations-per-area 2
+dotnet run --project PageRank-Crawler -- crawl https://example.com --locations cities
+dotnet run --project PageRank-Crawler -- gsc --csv export --locations cities
+dotnet run --project PageRank-Crawler -- report snapshot.json general.xlsx --locations off
+dotnet run --project PageRank-Crawler -- report snapshot.json local.xlsx --locations neighborhoods --neighborhoods neighborhoods.json
+```
+
+Without a mode or inventory, CLI location planning is off. Setting `Crawl:NeighborhoodFile` with no mode preserves neighborhood reporting. The existing `--neighborhoods <file>` option also selects neighborhood mode and overrides both defaults. Do not combine it with `--locations cities` or `--locations off`. City and off modes ignore the configured neighborhood file, including its optional store records. Owner and visibility evidence already in the capture is still available.
+
+### Store coverage and neighborhood inputs
+
+On a crawl or a GSC refresh without saved points, neighborhood mode downloads [Overture Maps division points](https://docs.overturemaps.org/guides/divisions/) once. The December 2026 release is about 586 MB. The cache is under the user's local application data folder in `PageRank-Crawler/geography`. Set `Crawl:GeographyCache` to change it. The crawler checks for a new release after seven days when it needs map data. It keeps prior releases. `--refresh-geography` requests a new check, including during report replay. Cached data can be reused if the network is unavailable. Check Crawl Summary for coverage, release date and omissions. See [Overture attribution](https://docs.overturemaps.org/attribution/#divisions).
+
+DuckDB filters the local file. Coordinates and keyword inputs stay local. Discovery uses neighborhood and microhood points with a clear locality, region and country. Distances are straight-line miles from these reference points. They do not establish boundaries, travel times or driving access. `--discovery-radius` sets the maximum in miles (default 5, greater than zero through 100). `--locations-per-area` selects up to that many distinct eligible sites (default 3, range 1–100). The search begins within two miles or the configured maximum if smaller. Missing coordinates and ineligible stores remain in Store Coverage.
+
+New snapshots retain the complete keyword list, map points, radius, destination count and applied overrides. Offline replay reuses them. Use `--refresh-geography` to discover points for an older capture or expand its range. Supply `--keywords <file>` to replace the local analysis input or provide it for older captures. Replay does not rescan pages for new keyword hits. Run a fresh crawl to update page evidence.
+
+**Optional overrides.** Set `Crawl:NeighborhoodFile` or pass `--neighborhoods neighborhoods.json`. Overrides supplement discovery. A new override file replaces the saved selection. Use `{"version":1}` to clear previous customizations. A malformed explicit file stops export before the report is replaced.
+
+```json
+{
+  "version": 1,
+  "areas": [
+    {"id":"oh-cmh-short-north","city":"Columbus","region":"OH","country":"US","name":"Short North","latitude":39.9753832,"longitude":-83.004769,"source":"https://shortnorth.org/locations/goodale-park-2/","asOf":"2026-12-16"}
+  ],
+  "selected": ["oh-cmh-short-north"],
+  "excluded": [],
+  "manual": [],
+  "stores": [],
+  "localEvidence": []
+}
+```
+
+- Supply named points in decimal degrees with a source and ISO date per area. Use a dated city inventory or a validated, attributed extract such as [GeoNames populated-place sections](https://www.geonames.org/US/statistics.html). Confirm each city association independently of store distance. Use landmarks as reference points. They do not define neighborhood boundaries.
+- Add area IDs to `selected` or supply new points in `manual` using the same fields. Stable IDs must agree on country, region, city and name. Case and whitespace variations of this key merge across sources. Distinct markets stay separate. Put an unwanted area ID from the report in `excluded`. Local points take precedence over map points. Conflicting coordinates within a source are flagged.
+- Each optional `stores` entry requires unique `locationId` and `url`, plus `brandId`, `address`, boolean `active`, `observedAt` (ISO timestamp with UTC offset) and `source`. Use the same stable store IDs as the captured owner and visibility records.
+- Each optional `localEvidence` entry requires a known `areaId`, `source`, `asOf` (ISO date), `difference` (a verified useful local detail) and proposed `parentUrl`. Supply one record per area. Store and parent URLs must be normalized absolute HTTP(S) URLs on the snapshot host without credentials, sensitive parameters or fragments.
+
+**Store Coverage** uses the snapshot's owner, location, address and locationGeo study records, the optional store inventory and dated visibility check 2. It joins by store ID or canonical URL, counts a physical site once and lists excluded pages separately. Without independent inventory, crawl-only coverage can miss stores. The publisher business name is the fallback brand label. A candidate needs an internal, indexable, self-canonical HTTP 200 page. Neighborhood mode also requires one valid coordinate pair. Review missing pages, directories, conflicts, inactive sites, closures and coming-soon headings before publication. Eligibility alone cannot confirm operating status.
 
 ## Search Console
 
@@ -98,7 +165,7 @@ Share the property with a service account, then set:
 }
 ```
 
-`SiteUrl` is the property string from Search Console (`https://www.example.com/` or `sc-domain:example.com`). `gsc` pulls Search Analytics for the last 28 days (ending two days ago) and inspects the top pages by indexable PageRank, up to `InspectionLimit`. Inspection has a daily quota; the import stops if Google returns 429.
+`SiteUrl` is the property string from Search Console (`https://www.example.com/` or `sc-domain:example.com`). `gsc` requests two adjacent windows of finalized web data, each 28 days by default. It uses the most recent final property date in the last week, with a flagged fallback ending three days ago in Pacific time. It inspects the top pages by indexable PageRank, up to `InspectionLimit`. Inspection stops if Google returns 429.
 
 The workbook then adds **GSC Pages**, **GSC Queries**, and **Opportunities**: high PageRank with few impressions, queries sitting in positions 8-20, pages we consider indexable that Google has not indexed, canonicals Google disagrees with, queries missing from `keywords.txt`, and URLs Google already ranks that this crawl never reached.
 
@@ -110,17 +177,90 @@ Without API access, export the Performance report from Search Console (Export, t
 dotnet run --project PageRank-Crawler -- gsc --csv runs/gsc
 ```
 
-It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it than the API:
+**Crawl Summary** shows the manual export filters, file counts before host filtering, and which files were missing or supplied without rows. The reader accepts older exports with at least one of `Pages.csv` and `Queries.csv`. Use the standard English headers and include clicks, impressions, CTR and position in page and query rows. Invalid required metrics stop the import.
 
-- Queries come without the page that ranked, so query rows have no URL.
-- There is no URL inspection data, so the "not indexed" and "Google chose another canonical" checks are skipped.
-- A domain property covers every host. Rows for hosts outside the crawl are left out, and the Summary sheet lists them with their clicks.
+- `Filters.csv` records the search type and date selection. `Chart.csv` supplies the actual reporting dates and the only property totals. Without chart rows the totals are unavailable.
+- `Countries.csv`, `Devices.csv` and `Search appearance.csv` describe the same property traffic from different angles. Use **GSC Breakdown Sample** to filter by dimension and source. It shows the first 10,000 breakdown rows across all files. The snapshot retains all rows. CTR is a fraction, and absent CTR or position values in breakdowns stay blank.
+- `Pages.csv` contributes page metrics only for hosts covered by the crawl. **Crawl Summary** lists excluded hosts and their clicks. The page totals can differ from the property totals.
+- `Queries.csv` supplies property queries without a paired URL. These rows cannot establish which page ranked or contribute to title coverage.
+- CSV files carry no URL inspections. The index coverage and Google canonical checks remain unavailable.
 
 ## How to read the report
 
-**Summary** is the first sheet: page counts, the Search Console period and totals, and each issue type with its row count, what it means and what to do.
+**Fix First** ranks confirmed repairs by impact and distinct affected pages. **Needs Review** groups decisions that need an owner. Follow either list to **Affected Pages** for the evidence and return by ID. Clear filters on the destination if a row is hidden. **Crawl Summary** links to the available sheets in tab order and gives capture limits, page counts, Search Console scope and original issue totals.
 
-**Issues** is the list to work from. Rules added across the crawl:
+**PageRank** is the fifth tab. Open it from **Fix First** or **Crawl Summary** to see which URLs receive the most internal link authority. PageRank uses all internal links. Indexable PageRank weights link placement, excludes nofollow links and follows redirects and canonicals to eligible destinations. Both scores describe this crawl. Google search positions and Search Console traffic are separate measurements.
+
+Each graph reports rank, relative score (100 × value / highest value), authority share (value / sum of measured values), original value and calculation source. The leader scores 100 even in a small graph. Compare shares across similar crawl scopes. **PageRank Movers** uses changes in indexable share and skips missing observations. A change of engine scale alone cannot create movement. Older captures may have unknown calculation sources.
+
+Equal PageRank scores share a rank, with URLs in ordinal order within each tie. Blank scores mean the URL had no saved score or was outside that graph. URLs found only in Search Console stay in **Page Stats** with blank scores. Blank click depth means no path was measured. To investigate a URL, filter **Link Detail** by destination or match its evidence IDs in **Affected Pages**. Priority shows the highest impact among the associated findings.
+
+**Negative Signals** links each current risk to its decision, example, full evidence and history. Confirmed repairs appear first, followed by investigations, ordered within each list by severity and affected pages. Severity describes potential harm. High includes broken routes, indexing loss and poor field performance. Low covers headings, descriptions, inferred keyword conflicts, weakly linked keyword targets and links seen only after rendering. Other checks default to Medium. Confidence describes the supporting observation. A measured poor field value can have High confidence while its cause still needs investigation. Keyword overlap and weak internal support are Low confidence. Filter **Affected Pages** by source URL for the same ratings and trend on individual observations. Keyword planning opportunities and missing inputs do not count as risks.
+
+The report also checks for a drop of at least 75% from 100 or more HTML words after rendering, a change to noindex, shared descriptions, missing reciprocal hreflang annotations, poor URL-level CrUX values by device and possible doorway clusters. Doorway review requires evidence of interchangeable pages for the same verified location with a shared destination and no distinct local utility. These are review prompts. They cannot establish a Google penalty. A missing observation can reflect insufficient coverage. Reach trends describe changes in affected URLs, including changes in membership at the same count. Partial or unknown comparisons need further evidence. Open **Finding History** for resolved or unverified groups.
+
+**Issue Detail** keeps one row per saved issue with the original code, URL, detail, priority and decision ID when assigned. Several rows can share a decision, and a single repair can affect many pages. **Opportunities** repeats the Search Console subset after import. A low-impressions issue requires both a verified performance row and a measured indexable PageRank. Older unmeasured issues stay in the raw tables for coverage only. Page performance cells distinguish verified zeroes from unavailable values (blank) and label legacy nonzero values without a row marker.
+
+**Internal Links** counts graph rows by direction. Inbound excludes external links. Outbound includes them. **Link Detail** retains source, destination, anchor, region and occurrence count for each edge. **Keyword Coverage** combines weighted scores and separate placement totals with the number of matching pages.
+
+**Keyword Targeting** shows one row per term recoverable from saved hits and `keyword-without-page` issues. **BestUrl** and the placement counts describe the highest scoring match. **BestIndexableTarget** requires a title, H1 or URL match on an indexable page. The strongest qualifying match wins, with ties settled by indexable PageRank and then URL. **IndexablePageRank** belongs to that target. **CompetingPages** counts distinct indexable URLs with a title or H1 match. Check the matching URLs in **Affected Pages** for shared search intent. Local pages can legitimately share brand wording. A term with matches elsewhere shows **No indexable target**. **No matches recorded** means the snapshot contains the missing-target issue alone. Page traffic cannot establish which keyword earned a click.
+
+**Finding History** compares each check and subject across earlier captures. Replaying or reimporting a capture keeps its original identity (site, start URL and UTC crawl time). A single observation is Baseline. Comparable later observations can be New, Persistent, Resolved or Regression. Missing coverage can leave a finding Unverified or a partly rechecked group with a blank net change. Search Console query changes require matching search types and filters across equal-length reporting windows that advance with the captures. Review predecessor IDs and previous evidence before interpreting a changed group.
+
+### Organic search and launch checks
+
+Use `--search-plan plan.json` with crawl, gsc or report. Every field is optional. Use the same plan on replay. Keep it outside source control if it includes customer data.
+
+```json
+{
+  "brands": ["Example Fitness", "ExampleFitness"],
+  "ambiguousBrands": ["example"],
+  "targets": {"gym in columbus": "https://staging.example.test/columbus/"},
+  "redirects": {"https://example.test/old/": "https://staging.example.test/columbus/"},
+  "priorityUrls": ["https://staging.example.test/columbus/"]
+}
+```
+
+```sh
+dotnet run --project PageRank-Crawler -- gsc --search-plan production-plan.json
+dotnet run --project PageRank-Crawler -- report staging/snapshot.json launch.xlsx --baseline production/snapshot.json --search-plan plan.json
+```
+
+Refresh the production crawl before crawling staging. The gsc command uses the latest saved crawl. Configure the matching property and read-only credentials. The [Search Analytics API](https://developers.google.com/webmaster-tools/v1/searchanalytics/query) can omit lower-volume rows. **Search Scope** lists dates, filters, supplied brand phrases and import warnings. Inspect gaps before interpreting changes.
+
+**Search Targets** separates branded, unbranded and unknown phrases. Review the brand vocabulary, including aliases and ambiguous terms, before using this as a nonbrand baseline. Work down the high-impression searches, including positions above 1 and below 8. Negative position change means the average improved. The figures cannot establish how often a business was first, where a searcher stood or its Maps position. The API requests query totals separately from page/query pairs. **Ranking Pages** preserves the in-scope URLs in each window. Distinct pages may answer different intents. CSV exports lack this pairing, so observed URLs and unavailable comparisons remain blank. A target uses an explicit assignment or a unique indexable title, H1 or URL keyword match. When staging lacks Search Console data, the baseline supplies performance and the tested crawl still supplies target candidates.
+
+**Launch Checks** appears with a baseline, redirect map or priority URLs. Supply old URLs from the production origin and priority URLs from the tested host. Cross-origin comparisons project the exact production origin onto the tested origin. Without an explicit list the report checks identified stores, including failed active roster pages. Coverage includes baseline indexable addresses, measured search demand and mapped paths. Check each redirect and indexability decision, followed route from the start page, and rendered clues for hours, services and directions. Unknown means the crawl could not verify it. Verify details with the operator and retest production after deployment.
+
+### Worksheet inventory
+
+The first four tabs are **Fix First**, **Needs Review**, **Affected Pages** and **Crawl Summary**. Use the column filters inside the tables, then clear filters on the destination before following a link to a hidden row. To inspect all sources, filter by ID. For all repairs on one page, filter by Source URL. Page counts use distinct URLs. Occurrences count observations or recorded links, including repeats.
+
+| Section | Sheets and availability |
+| --- | --- |
+| Decisions | Negative Signals, Finding History and Issue Detail accompany the four opening tabs. |
+| Locations | Off omits these sheets. Cities and City Locations for city mode. Store Coverage when planning is enabled and there are sites or exclusions. Neighborhoods and Nearby Stores for discovered or selected places. City Queries or Neighborhood Queries when query rows match. |
+| Crawl | PageRank, Page Stats, Raw vs Rendered, Robots Blocked, Redirects & Canonicals, Orphan Pages, Crawl Traps, Near Duplicates and Structured Data. Captures with the evidence catalog also have Crawl Evidence and Content. |
+| Links and keywords | Internal Links, Link Detail, Keyword Coverage and Keyword Targeting. Link Suggestions appears when suggestions exist. |
+| Search Console | GSC Pages, GSC Queries, Opportunities, Title Match, GSC Breakdown Sample and Query Coverage Sample after import. Each sample shows at most 10,000 rows. |
+| Visibility and imports | Visibility and Visibility Findings for saved checks. Data Sources for optional import mappings. Supplied files enable Registry Events, CrUX Observations and Merchant Offers. CrUX and merchant rows are capped at the first 10,000 per sheet. |
+| Measurements | Field Reference for saved catalogs. Measurement Samples shows up to 12 retained values per metric, even when several definitions share that metric. Check the units, total observations and original capture limits before interpreting a sample. |
+
+For both modes, **High** requires positive matched search activity and a suitable destination. **Medium** flags explicit local keyword targets without confirmed demand. **Low** includes generated ideas. Suggestions and proposed URLs need editorial review. A city query alone is insufficient to establish neighborhood demand. Property-only queries and page-attributed queries are separate views, so do not sum them. A missing query leaves demand unknown.
+
+Neighborhoods retains manual selections even with no eligible stores. Check shortfalls, shared stores, landing pages and local evidence. **Improve** identifies existing coverage, **Consolidate** flags overlapping duplicate guides for review and **Defer** explains missing evidence. **Create** also needs positive local demand, a verified local difference, a relevant parent and a distinct store selection.
+
+Large work lists, supporting tables and history continue on numbered tabs after 1,048,572 data rows. A decision links to the first sheet containing its evidence. Follow **Next evidence** and filter by the same ID on subsequent sheets. For neighborhoods, the decision links to the first store sheet and the first query sheet for each available scope. Use **Next sheet** or **Previous sheet** and filter by area ID and scope to see the remaining evidence.
+
+Values over 32,767 UTF-16 units or 253 line breaks have a **Full text** key. Follow the link to **Long Text**, filter by key and read **Part** in numeric order across any continuation sheets. Concatenate the Text values without separators to recover the original. Use **Back to value** to return. These chunks do not add observations. Export cannot recover data that was missing or sampled during capture.
+
+### Offline verification
+
+The December 16, 2026 portal replay covered 294 URLs and 215 original issues. It yielded 6 repairs, 89 reviews, 222 evidence rows and 95 baseline entries. The six broken destinations had 13 links across six sources. The store sample had 165 geocoded pages across five brands including 14 coming-soon holds after checking secondary headings (13 from titles and H1s alone), plus five separate exclusions. Three Columbus reference points reached a third candidate at 2.58 miles (Short North), 2.35 miles (Clintonville) and 3.10 miles (German Village). Switching the manual selection kept the automatic matches. Search demand remained unknown. Those results describe one saved capture. The comparison tests use separate synthetic runs.
+
+### Crawl checks
+
+The crawler checks the following conditions.
 
 - Blocked by robots.txt but linked, `noindex` pages that are linked, 4xx/5xx pages that are linked, redirect chains and loops, canonicals that point elsewhere.
 - Titles, descriptions, or links that only appear after JavaScript runs. Missing or duplicate titles, H1s, and descriptions.
@@ -134,7 +274,7 @@ It reads `Pages.csv`, `Queries.csv` and `Chart.csv`. An export has less in it th
 ]
 ```
 
-**Link Suggestions** lists indexable pages that mention a keyword in the body and do not link to the strongest page for that keyword.
+When suggestions are available, **Link Suggestions** lists indexable pages that mention a keyword in the body and do not link to the strongest page for that keyword.
 
 ### How a keyword is matched
 
@@ -202,17 +342,17 @@ Phase 3 adds 11 optional import mappings for CrUX, RDAP and owner merchant data.
 
 Phase 4 adds 18 visibility checks. The [visibility guide](docs/phase-4.md) covers owner evidence, browser comparisons, Search Console joins and interpretation.
 
-Phase 2 adds a 591-field evidence index and samples to the crawl workbook. See the [phase 2 capture guide](docs/phase-2.md) for the baseline audit, opt-in collectors, units and history requirements.
+**Field Reference** combines 389 snapshot definitions with 591 study mappings when both catalogs are present. **Measurement Samples** gives up to 12 examples per metric. **Data Sources** lists 11 optional mappings with input filenames and retained totals when the capture supports imports. Older snapshots omit unsupported sections. See the [phase 2 capture guide](docs/phase-2.md) for the baseline audit, opt-in collectors, units and history requirements.
 
-Run the existing crawl command to produce the **Mapping Index**, **Crawl Evidence** and **Template Findings** sheets. The index covers the 389 phase 1 fields in revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.
+**Crawl Evidence** reports capture limits per URL. **Content** groups template findings with counts and example URLs. **Raw vs Rendered** preserves the changed fields. The original 389 definitions in **Field Reference** cover revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.
 
-In the index, member names use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The normalized crawl graph still has one edge per destination. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.
+The original snapshot paths use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The normalized crawl graph still has one edge per destination. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.
 
 * DOM collections keep up to 256 observations per representation and most sample strings keep up to 1,024 UTF-16 code units. Full graph edges follow the crawler's existing extraction limits. Rendered anchor offsets and lengths count UTF-8 bytes in the concatenation of visible DOM text nodes in tree order. That stream inserts no separators. Sentence offsets use UTF-16 in the whitespace-collapsed visible-text representation. Text samples retain the first 2,048 code units. Sentences, terms and example URL lists are bounded. Raw-only pages have no layout measurements.
 * Raw HTTP observations keep selected headers and actual per-hop status. Body hashes require a complete representation within the 8,000,000-byte capture limit. Parsing reads up to 2,000,000 decoded characters. Encoded, decoded, declared and browser transfer sizes are different quantities. A local source may supply bytes without Content-Length. TLS details from the raw connection belong to its initiating request. Reused connections can lack handshake metadata. Stapled OCSP bytes are unavailable from the configured clients.
 * Set Crawl:CaptureNetworkIdentity to true for the browser peer address, ordered browser certificate hashes and SCT log IDs when exposed. Crawl:CompareDesktopNavigation enables a second isolated desktop navigation for each eligible mobile start. Multiple distinct desktop destinations ending at one mobile destination supply the local many-to-one observation. Crawl:RevalidateWithValidators sends an additional conditional GET on an eligible 200 response with an ETag or Last-Modified. A 304 is reported only when observed.
 * The graph covers the crawled site. Registrable-domain joins use the bundled Mozilla Public Suffix List dated 2026-12-13. Incoming phrase counts use sampled anchor occurrences. Graph edge counts use aggregated occurrences. Duplicate groups use the chosen local canonical. Root and video proportions depend on the pages reached. Description near-duplicate examples use 64-bit SimHash distance at most 3 against up to 64 other descriptions in the URL template.
 * Tokenizer v1 lowercases letter/digit sequences using the crawler's TextTokens implementation. Corpus IDF uses ln((N+1)/(df+1))+1. Adjacent-pair NPMI uses positional marginals within one document and is unavailable for a degenerate joint probability. Title/query fractions divide by distinct observed query terms. A declared description supplies the candidate snippet. No language detector is configured. Language hints preserve publisher declarations and crawl phase.
-* Search Console API imports request page/query, page/date, page/country, page/device, image/page and property/date separately. Each query reads at most 100,000 returned rows. Retain search type, dimension, page and reporting period when comparing observations. The workbook shows up to 10,000 breakdown and query coverage rows per sample sheet. A CSV chart retains the export's scope with an unspecified search filter. CSV queries without pages cannot contribute to page/title coverage. Page-level zero clicks are observed only when hasSearchPerformanceRow is true. A missing inspection, skipped page, absent device comparison or blocked destination leaves the corresponding evidence unavailable.
+* Search Console API imports request property query and page/query data for both reporting windows, plus page/date, page/country, page/device, image/page and property/date separately. Each query reads at most 100,000 returned rows. Retain search type, dimension, page and reporting period when comparing observations. The workbook shows up to 10,000 breakdown and query coverage rows per sample sheet. CSV breakdowns retain the exported search type when supplied. CSV queries without pages cannot contribute to page/title coverage. Page-level zero clicks are observed only when hasSearchPerformanceRow is true. A missing inspection, skipped page, absent device comparison or blocked destination leaves the corresponding evidence unavailable.
 
 The diff command compares stable page measures only across the same evidence version and representation. Older snapshots retain their original reports. The what-if command continues to simulate the indexable link graph.

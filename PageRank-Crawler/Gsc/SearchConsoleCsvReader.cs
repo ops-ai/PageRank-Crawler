@@ -1,98 +1,122 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Gsc;
 
-/// <summary>
-/// Reads the CSV files from a Search Console performance export (Pages.csv, Queries.csv, Chart.csv).
-/// The export has no query-to-page pairing and no URL inspection data, so query rows carry an empty page.
-/// </summary>
+/// <summary>Reads an unzipped Performance export. Property rows have no URL or inspection data.</summary>
 public static class SearchConsoleCsvReader
 {
     public static GscImport Read(string directory)
     {
         if (!Directory.Exists(directory))
             throw new DirectoryNotFoundException($"Search Console export folder {directory} was not found.");
-
-        var pagesPath = Path.Combine(directory, "Pages.csv");
-        var queriesPath = Path.Combine(directory, "Queries.csv");
-        if (!File.Exists(pagesPath) && !File.Exists(queriesPath))
+        if (!File.Exists(Path.Combine(directory, "Pages.csv")) && !File.Exists(Path.Combine(directory, "Queries.csv")))
             throw new FileNotFoundException($"Neither Pages.csv nor Queries.csv is in {directory}.");
 
-        var import = new GscImport { Source = "Search Console CSV export" };
-        foreach (var row in Rows(pagesPath))
-        {
-            if (row[0].Length == 0)
-                continue;
+        var csv = new GscCsvExport();
+        var import = new GscImport { Source = "Search Console CSV export", Csv = csv };
+        foreach (var row in Rows("Filters.csv", 2, "Filter", "Value"))
+            csv.Filters.Add(new(row[0].Trim(), row[1].Trim()));
 
+        var searchType = csv.Filter("Search type")?.ToLowerInvariant() switch
+        {
+            "web (text-based)" => "web",
+            null or "" => "export filter unspecified",
+            var type => type
+        };
+
+        foreach (var metric in Metrics("Pages.csv", "Top pages", "page"))
+        {
+            if (!Uri.TryCreate(metric.Key, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+                throw new InvalidDataException("Pages.csv contains an invalid page URL.");
             import.Pages.Add(new GscPageMetric
             {
-                Url = row[0],
-                Clicks = Number(row, 1),
-                Impressions = Number(row, 2),
-                Ctr = Number(row, 3) / 100,
-                Position = Number(row, 4)
+                Url = metric.Key, Clicks = metric.Clicks, Impressions = metric.Impressions,
+                Ctr = metric.Ctr!.Value, Position = metric.Position!.Value
             });
         }
-
-        foreach (var row in Rows(queriesPath))
-        {
-            if (row[0].Length == 0)
-                continue;
-
+        foreach (var metric in Metrics("Queries.csv", "Top queries", "query"))
             import.Queries.Add(new GscQueryRow
             {
-                Query = row[0],
-                Clicks = Number(row, 1),
-                Impressions = Number(row, 2),
-                Ctr = Number(row, 3) / 100,
-                Position = Number(row, 4)
+                Query = metric.Key, Clicks = metric.Clicks, Impressions = metric.Impressions,
+                Ctr = metric.Ctr!.Value, Position = metric.Position!.Value
             });
-        }
 
-        var days = Rows(Path.Combine(directory, "Chart.csv")).Where(row => row[0].Length > 0).ToList();
+        // The other files slice the same traffic. Only the daily chart contributes to totals.
+        var days = Metrics("Chart.csv", "Date", "date").ToList();
         if (days.Count > 0)
         {
-            var dates = days.Select(row => row[0]).Order(StringComparer.Ordinal).ToList();
-            import.Breakdowns.AddRange(days.Select(row => new SearchBreakdown("export filter unspecified", "date", row[0], null, Number(row, 1), Number(row, 2))));
-            import.StartDate = dates[0];
-            import.EndDate = dates[^1];
-            import.TotalClicks = days.Sum(row => Number(row, 1));
-            import.TotalImpressions = days.Sum(row => Number(row, 2));
+            if (days.Any(day => !DateOnly.TryParseExact(day.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out _)) || days.DistinctBy(day => day.Key).Count() != days.Count)
+                throw new InvalidDataException("Chart.csv requires one row per date in yyyy-MM-dd format.");
+            import.StartDate = days.MinBy(day => day.Key, StringComparer.Ordinal)!.Key;
+            import.EndDate = days.MaxBy(day => day.Key, StringComparer.Ordinal)!.Key;
+            import.TotalClicks = days.Sum(day => day.Clicks);
+            import.TotalImpressions = days.Sum(day => day.Impressions);
         }
 
+        import.Breakdowns.AddRange(days);
+        import.Breakdowns.AddRange(Metrics("Countries.csv", "Country", "country"));
+        import.Breakdowns.AddRange(Metrics("Devices.csv", "Device", "device"));
+        import.Breakdowns.AddRange(Metrics("Search appearance.csv", "Search Appearance", "searchAppearance"));
         return import;
-    }
 
-    private static IEnumerable<string[]> Rows(string path)
-    {
-        if (!File.Exists(path))
-            yield break;
-
-        var first = true;
-        foreach (var fields in Parse(File.ReadAllText(path)))
+        IEnumerable<SearchBreakdown> Metrics(string file, string key, string dimension)
         {
-            if (first)
+            var required = dimension is "page" or "query" ? 5 : 3;
+            foreach (var row in Rows(file, required, key, "Clicks", "Impressions", "CTR", "Position"))
             {
-                first = false;
-                continue;
+                yield return new SearchBreakdown(searchType, dimension, row[0], null,
+                    Number(row[1], file, "Clicks"), Number(row[2], file, "Impressions"))
+                {
+                    Source = file,
+                    Ctr = string.IsNullOrWhiteSpace(row[3]) ? null : Number(row[3], file, "CTR") / 100,
+                    Position = string.IsNullOrWhiteSpace(row[4]) ? null : Number(row[4], file, "Position")
+                };
             }
+        }
 
-            yield return fields;
+        IEnumerable<string[]> Rows(string file, int required, params string[] columns)
+        {
+            var path = Path.Combine(directory, file);
+            csv.FileRows[file] = null;
+            if (!File.Exists(path)) yield break;
+
+            csv.FileRows[file] = 0;
+            using var rows = Parse(File.ReadAllText(path), file).GetEnumerator();
+            if (!rows.MoveNext()) yield break;
+            var header = rows.Current.Select(value => value.Trim()).ToArray();
+            var indices = columns.Select(column => Array.FindIndex(header, name =>
+                name.Equals(column, StringComparison.OrdinalIgnoreCase))).ToArray();
+            if (indices.Take(required).Contains(-1) || header.Distinct(StringComparer.OrdinalIgnoreCase).Count() != header.Length)
+                throw new InvalidDataException($"Unexpected columns in {file}. Expected {string.Join(", ", columns.Take(required))}.");
+
+            while (rows.MoveNext())
+            {
+                var values = rows.Current;
+                if (values.Length != header.Length || indices.Take(required).Any(i => string.IsNullOrWhiteSpace(values[i])))
+                    throw new InvalidDataException($"Invalid row {csv.FileRows[file] + 2} in {file}.");
+                csv.FileRows[file]++;
+                yield return indices.Select(i => i < 0 ? "" : values[i]).ToArray();
+            }
         }
     }
 
-    private static double Number(string[] row, int index)
+    private static double Number(string text, string file, string field)
     {
-        if (index >= row.Length)
-            return 0;
-
-        var text = row[index].Trim().TrimEnd('%').Replace(",", "", StringComparison.Ordinal);
-        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : 0;
+        text = text.Trim();
+        if (field == "CTR" && text.EndsWith('%')) text = text[..^1];
+        if (text.Contains(',') && !Regex.IsMatch(text, @"\A[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\z") ||
+            !double.TryParse(text, NumberStyles.AllowThousands | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value) || value < 0 ||
+            field == "CTR" && value > 100 || field is "Clicks" or "Impressions" && value != Math.Truncate(value))
+            throw new InvalidDataException($"Invalid {field} in {file}.");
+        return value;
     }
 
-    private static IEnumerable<string[]> Parse(string text)
+    private static IEnumerable<string[]> Parse(string text, string file)
     {
         var fields = new List<string>();
         var field = new StringBuilder();
@@ -139,6 +163,7 @@ public static class SearchConsoleCsvReader
             }
         }
 
+        if (quoted) throw new InvalidDataException($"Unclosed quote in {file}.");
         fields.Add(field.ToString());
         if (fields.Any(value => value.Length > 0))
             yield return fields.ToArray();

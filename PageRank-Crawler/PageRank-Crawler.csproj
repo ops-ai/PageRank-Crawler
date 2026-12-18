@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <PackageReference Include="AngleSharp" Version="1.11.1" />
+    <PackageReference Include="DuckDB.NET.Data.Full" Version="2.0.1" />
     <PackageReference Include="EPPlus" Version="8.7.3" />
     <PackageReference Include="Google.Apis.SearchConsole.v1" Version="1.78.0.4336" />
     <PackageReference Include="libphonenumber-csharp" Version="9.0.45" />

@@ -234,8 +234,20 @@ public sealed class GscHostTotal
     public double Impressions { get; set; }
 }
 
+public sealed class GscCsvExport
+{
+    // Null means absent. Zero means supplied without data rows.
+    public Dictionary<string, int?> FileRows { get; set; } = [];
+    public List<KeyValuePair<string, string>> Filters { get; set; } = [];
+
+    public string? Filter(string name) =>
+        Filters.FirstOrDefault(pair => pair.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+}
+
 public sealed class GscSummary
 {
+    public GscCsvExport? Csv { get; set; }
+
     public bool? PropertyTotalsObserved { get; set; }
 
     public string Source { get; set; } = "";
@@ -243,6 +255,10 @@ public sealed class GscSummary
     public string StartDate { get; set; } = "";
 
     public string EndDate { get; set; } = "";
+
+    public string PreviousStartDate { get; set; } = "";
+    public string PreviousEndDate { get; set; } = "";
+    public List<string> QueryWarnings { get; set; } = [];
 
     public double Clicks { get; set; }
 
@@ -295,6 +311,14 @@ public sealed class SnapshotPage
     public double PageRank { get; set; }
 
     public double IndexablePageRank { get; set; }
+
+    // Older snapshots have no source. Never infer the engine from the score magnitude.
+    public string? PageRankSource { get; set; }
+
+    public string? IndexablePageRankSource { get; set; }
+
+    // The graph has a positive base score. Zero is the legacy default when no score was saved.
+    internal bool HasIndexablePageRank => !GscOnly && Indexable && IndexablePageRank > 0 && double.IsFinite(IndexablePageRank);
 
     public int InboundLinks { get; set; }
 
@@ -411,6 +435,14 @@ public sealed class RunSnapshot
 
     public List<Issue> Issues { get; set; } = [];
 
+    public List<string> Keywords { get; set; } = [];
+    [System.Text.Json.Serialization.JsonInclude]
+    internal List<Reporting.NeighborhoodArea>? DiscoveredAreas { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    internal Reporting.NeighborhoodInputs.Inventory? GeographyOverrides { get; set; }
+    public string GeographySource { get; set; } = "";
+    public double? DiscoveryRadiusMiles { get; set; }
+    public int? LocationsPerArea { get; set; }
     public List<KeywordHit> KeywordHits { get; set; } = [];
 
     public List<PatternStat> Patterns { get; set; } = [];
@@ -420,4 +452,9 @@ public sealed class RunSnapshot
     public List<LinkSuggestion> Suggestions { get; set; } = [];
 
     public List<GscQueryRow> Queries { get; set; } = [];
+
+    // API-only. Property rows have no page. Never sum paired page impressions to estimate these.
+    public List<GscQueryRow> PropertyQueries { get; set; } = [];
+    public List<GscQueryRow> PreviousPropertyQueries { get; set; } = [];
+    public List<GscQueryRow> PreviousQueries { get; set; } = [];
 }

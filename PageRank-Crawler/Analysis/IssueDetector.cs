@@ -40,8 +40,7 @@ public static class IssueDetector
             if (linksIn > 0 && (PageExtractor.HasDirective(page.MetaRobots, "noindex") || PageExtractor.HasDirective(page.XRobotsTag, "noindex")))
                 issues.Add(New("noindex-with-inbound-links", page.Url, $"{linksIn} internal links point at a noindex URL"));
 
-            var growth = page.WordCount - page.RawWordCount;
-            if (page.StatusCode == 200 && (growth > 50 && page.WordCount > page.RawWordCount * 1.5 || page.RawWordCount < 20 && page.WordCount > 80))
+            if (RenderedOnlyContent(page))
                 issues.Add(New("rendered-only-content", page.Url, $"Raw words {page.RawWordCount}, rendered words {page.WordCount}"));
 
             if (page.RenderedOnlyLinks > 0)
@@ -74,12 +73,22 @@ public static class IssueDetector
         return issues;
     }
 
+    internal static bool RenderedOnlyContent(SnapshotPage page) =>
+        page.StatusCode == 200 && (page.WordCount - page.RawWordCount > 50 && page.WordCount > page.RawWordCount * 1.5
+            || page.RawWordCount < 20 && page.WordCount > 80);
+
     public static void RefreshRankIssues(RunSnapshot snapshot, IReadOnlyCollection<string> keywords)
     {
         snapshot.Issues.RemoveAll(issue => issue.Code == "keyword-on-low-pagerank-page");
         snapshot.Issues.AddRange(LowRankKeywordIssues(snapshot, keywords));
         IssuePrioritizer.Apply(snapshot);
     }
+
+    internal static IEnumerable<string> CompetingPages(IEnumerable<KeywordHit> hits,
+        IReadOnlyDictionary<string, SnapshotPage> pages) =>
+        hits.Where(hit => (hit.TitleHits > 0 || hit.H1Hits > 0) &&
+                pages.GetValueOrDefault(hit.Url) is { Indexable: true, GscOnly: false })
+            .Select(hit => hit.Url).Distinct(StringComparer.Ordinal);
 
     private static IEnumerable<Issue> KeywordIssues(RunSnapshot snapshot, IReadOnlyCollection<string> keywords)
     {
@@ -88,11 +97,7 @@ public static class IssueDetector
 
         foreach (var group in byKeyword)
         {
-            var competing = group.Value
-                .Where(hit => pages.TryGetValue(hit.Url, out var page) && page.Indexable && (hit.TitleHits > 0 || hit.H1Hits > 0))
-                .Select(hit => hit.Url)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            var competing = CompetingPages(group.Value, pages).ToList();
             if (competing.Count < 2)
                 continue;
 
@@ -113,7 +118,7 @@ public static class IssueDetector
 
     private static IEnumerable<Issue> LowRankKeywordIssues(RunSnapshot snapshot, IReadOnlyCollection<string> keywords)
     {
-        var indexable = snapshot.Pages.Where(page => page.Indexable).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
+        var indexable = snapshot.Pages.Where(page => page.HasIndexablePageRank).Select(page => page.IndexablePageRank).OrderBy(score => score).ToList();
         if (indexable.Count < 4)
             yield break;
 
@@ -136,7 +141,7 @@ public static class IssueDetector
                 continue;
 
             var best = pages[bestHit.Url];
-            if (best.IndexablePageRank < median)
+            if (best.HasIndexablePageRank && best.IndexablePageRank < median)
                 yield return New("keyword-on-low-pagerank-page", best.Url, $"\"{group.Key}\" is targeted here, below the median indexable PageRank");
         }
     }

@@ -1,6 +1,6 @@
 # Phase 4 visibility checks
 
-Run `crawl` as usual. The snapshot gains a `visibility` section. The workbook’s **Visibility Checks** worksheet lists all 18 checks, their sources and their coverage before Phase 4. **Visibility Findings** includes the first 50,000 findings. Use the snapshot for the full set. Each finding records the surface, subject, timestamp, source, outcome, evidence and measurement limit. These findings have no effect on internal PageRank or severity.
+Run `crawl` as usual. The snapshot gains a `visibility` section. The workbook’s **Visibility** worksheet lists all 18 checks, their sources and their coverage before Phase 4. It also counts each recorded outcome by check. **Visibility Findings** retains the individual observations, including missing input, context and inapplicable checks. Those three outcomes stay out of the decision lists. Each finding records the surface, subject, timestamp, source, outcome, evidence and measurement limit. These findings have no effect on internal PageRank or severity.
 
 ## Owner evidence
 

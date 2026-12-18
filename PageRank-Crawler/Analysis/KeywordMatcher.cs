@@ -153,6 +153,15 @@ public static class KeywordWords
         ["virginia"] = "va", ["washington"] = "wa", ["west virginia"] = "wv", ["wisconsin"] = "wi", ["wyoming"] = "wy"
     };
 
+    // Explicit geographic qualifiers can safely recognize Maine, unlike general keyword matching.
+    internal static string? UsStateCode(string region) => region switch
+    {
+        "maine" or "me" => "me",
+        "district of columbia" or "dc" => "dc",
+        _ => States.TryGetValue(region, out var code) ? code :
+            region.Length == 2 && States.ContainsValue(region) ? region : null
+    };
+
     /// <summary>
     /// The words a page must hold for the keyword. Small words are dropped, except the last word:
     /// there a small word is usually a state (book shop richmond in).
