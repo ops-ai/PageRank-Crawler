@@ -54,6 +54,57 @@ public class LaunchChecksTests
     }
 
     [Fact]
+    public void Include_internal_query_page_demand_from_each_baseline_window_without_adding_metrics()
+    {
+        var baseline = new RunSnapshot
+        {
+            StartUrl = Live + "/", GscImported = true,
+            Gsc = new() { StartDate = "2026-11-01", EndDate = "2026-11-30",
+                PreviousStartDate = "2026-10-02", PreviousEndDate = "2026-10-31" }
+        };
+        var priorOnly = Live + "/Old?name=A";
+        var currentOnly = Live + "/current";
+        var both = Live + "/both";
+        baseline.Pages.Add(new() { Url = both, HasSearchPerformanceRow = true, Impressions = 20 });
+        baseline.Queries.AddRange([
+            new() { Query = "now", Page = currentOnly, Clicks = 1 },
+            new() { Query = "both", Page = both, Impressions = 9 },
+            new() { Query = "property", Clicks = 12 },
+            new() { Query = "zero", Page = Live + "/zero" }
+        ]);
+        baseline.PreviousQueries.AddRange([
+            new() { Query = "then", Page = priorOnly, Impressions = 100 },
+            new() { Query = "also then", Page = priorOnly, Clicks = 1 },
+            new() { Query = "both", Page = both, Impressions = 8 },
+            new() { Query = "other", Page = "https://other.test/foreign", Impressions = 100 }
+        ]);
+        var run = Run();
+        run.Pages.Add(Ok(Old));
+        LaunchRow[] OldUrls() => LaunchChecks.Build(run, baseline, new Dictionary<string, string>(), [])
+            .Where(r => r.Check == "Old URL").ToArray();
+        var rows = OldUrls();
+        Assert.Equal(3, rows.Length);
+        var prior = Assert.Single(rows, r => r.SourceUrl == priorOnly);
+        Assert.Equal(Old, prior.TestedUrl);
+        Assert.Equal("Observed", prior.Result);
+        Assert.Contains("previous window", prior.Evidence);
+        Assert.Contains("2026-10-02", prior.Evidence);
+        Assert.DoesNotContain("current window", prior.Evidence);
+        var current = Assert.Single(rows, r => r.SourceUrl == currentOnly);
+        Assert.Equal("Unknown", current.Result);
+        Assert.Contains("current window", current.Evidence);
+        Assert.DoesNotContain("previous window", current.Evidence);
+        var overlap = Assert.Single(rows, r => r.SourceUrl == both);
+        Assert.Contains("current window", overlap.Evidence);
+        Assert.Contains("previous window", overlap.Evidence);
+        Assert.Contains("20 impressions", overlap.Evidence);
+        Assert.DoesNotContain("17 impressions", overlap.Evidence);
+        Assert.DoesNotContain("37 impressions", overlap.Evidence);
+        baseline.Gsc.Csv = new();
+        Assert.Equal(both, Assert.Single(OldUrls()).SourceUrl);
+    }
+
+    [Fact]
     public void Mapping_requires_a_verified_redirect_and_an_observed_indexable_target()
     {
         var run = Run();

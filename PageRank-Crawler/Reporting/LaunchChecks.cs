@@ -18,6 +18,11 @@ internal static class LaunchChecks
         var old = baseline?.Pages.Where(p => (p.Indexable || p.HasSearchPerformanceRow == true &&
                 (p.Clicks > 0 || p.Impressions > 0)) && NeighborhoodInputs.Internal(baseline, p.Url))
             .ToDictionary(p => p.Url, StringComparer.Ordinal) ?? [];
+        // Paired rows can survive after a URL drops out of the page report. Keep each window
+        // as independent coverage evidence, never as extra clicks or impressions for the page.
+        var currentPairs = PairedUrls(baseline, baseline?.Queries);
+        var previousPairs = PairedUrls(baseline, baseline?.PreviousQueries);
+        var gsc = baseline?.Gsc;
         Func<string, string> pathTo = priorityUrls.Count == 0 ? _ => "" : Paths(current, pages);
         var rows = new List<LaunchRow>();
         var before = Origin(baseline);
@@ -27,7 +32,8 @@ internal static class LaunchChecks
         string Project(string url) => before != null && after != null && before != after
             && url.StartsWith(before + "/", StringComparison.Ordinal) ? after + url[before.Length..] : url;
 
-        foreach (var url in old.Keys.Union(redirects.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        var sources = old.Keys.Concat(currentPairs).Concat(previousPairs).Concat(redirects.Keys);
+        foreach (var url in sources.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
             var prior = old.GetValueOrDefault(url);
             var mapped = redirects.TryGetValue(url, out var target);
@@ -35,6 +41,10 @@ internal static class LaunchChecks
             if (prior?.Indexable == true) evidence += " Indexable in baseline.";
             if (prior?.HasSearchPerformanceRow == true)
                 evidence += FormattableString.Invariant($" Baseline Search Console recorded {prior.Clicks} clicks and {prior.Impressions} impressions.");
+            if (currentPairs.Contains(url))
+                evidence += PairEvidence("current", gsc?.StartDate, gsc?.EndDate);
+            if (previousPairs.Contains(url))
+                evidence += PairEvidence("previous", gsc?.PreviousStartDate, gsc?.PreviousEndDate);
             rows.Add(Check(url, Project(target ?? url), false, evidence));
         }
         if (rows.Count == 0)
@@ -109,6 +119,18 @@ internal static class LaunchChecks
                 string.Join("\n", hops.Select(h => $"{h.From} → {h.StatusCode} → {h.To}")),
                 Status(destination), indexability, path, hours, services, directions, evidence, next);
         }
+    }
+
+    private static HashSet<string> PairedUrls(RunSnapshot? baseline, List<GscQueryRow>? pairs) =>
+        baseline == null || baseline.Gsc?.Csv != null || pairs == null ? [] :
+            pairs.Where(q => q.Page.Length > 0 && (q.Clicks > 0 || q.Impressions > 0))
+                .Select(q => q.Page).Distinct(StringComparer.Ordinal)
+                .Where(url => NeighborhoodInputs.Internal(baseline, url)).ToHashSet(StringComparer.Ordinal);
+
+    private static string PairEvidence(string window, string? start, string? end)
+    {
+        var dates = string.IsNullOrEmpty(start) || string.IsNullOrEmpty(end) ? "" : $" ({start} to {end})";
+        return $" Baseline GSC query/page activity in the {window} window{dates}.";
     }
 
     private static LaunchRow Missing(string check, string reason, string next) =>
