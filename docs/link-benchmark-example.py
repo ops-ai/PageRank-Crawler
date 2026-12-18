@@ -27,6 +27,7 @@ for split in ("temporal", "site"):
             if day >= 21:
                 link(d, c)
         rows = [dict(url=url, title=title, statusCode=200, indexable=True,
+                     linkExtractionLimitReached=False,
                      outboundLinks=sum(edge["from_url"] == url for edge in links))
                 for url, title in pages.items()]
         for edge in links:

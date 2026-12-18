@@ -3,7 +3,7 @@ using PageRank_Crawler.Analysis;
 namespace PageRank_Crawler.Benchmark;
 
 internal sealed record Review(string From, string To, string Decision);
-internal sealed record Outcome(string From, string To, string Crawl, string? Editor);
+internal sealed record Outcome(string From, string To, string Crawl, string? Editor, bool Provisional);
 internal sealed record Interval(double Lower, double Upper);
 internal sealed record Metric(string Model, int K, int Returned, int Unknown, int Observed, int Added,
     double? PrecisionAtK, double? ObservedRate, Interval? ObservedWilson95, double? TargetCoverage,
@@ -31,7 +31,8 @@ internal static class BenchmarkEvaluation
                 throw new InvalidDataException("Each review must accept or reject one unique earlier candidate.");
 
         var outcomes = pool.Select(p => new Outcome(p.From, p.To, Observe(p),
-            decisions.GetValueOrDefault((p.From, p.To)))).ToArray();
+            decisions.GetValueOrDefault((p.From, p.To)),
+            earlier.UnverifiedLimit.Contains(p.From) || later.UnverifiedLimit.Contains(p.From))).ToArray();
         var byPair = outcomes.ToDictionary(o => (o.From, o.To));
         var metrics = fitted.Orders.SelectMany(r => new[] { At(r, 10), At(r, 25) }).ToArray();
 
@@ -42,6 +43,7 @@ internal static class BenchmarkEvaluation
         if (earlier.Id.Limits != later.Id.Limits) blockers.Add("Changed crawl limits");
         if (fitted.Preview || after.Graph.Preview) blockers.Add("Noindex preview");
         if (pool.Length < 25) blockers.Add("Fewer than 25 suggestions");
+        if (outcomes.Any(o => o.Provisional)) blockers.Add("Provisional observations — link extraction limit status missing");
         if (outcomes.Any(o => o.Crawl == "unknown")) blockers.Add("Incomplete observations");
         if (outcomes.All(o => o.Crawl != "added")) blockers.Add("No observed additions among suggestions");
         return new(split, earlier.Id, later.Id, fitted.EligibleAdds, pool.Length, targets, fitted.Preview,

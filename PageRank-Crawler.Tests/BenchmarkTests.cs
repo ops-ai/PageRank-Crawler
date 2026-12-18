@@ -35,7 +35,24 @@ public sealed class BenchmarkTests : IDisposable
             run.Links.Add(Link(section + "B", section + "C"));
             run.Links.Add(Link(section + "D", section + "B"));
         }
-        foreach (var page in run.Pages) page.OutboundLinks = run.Links.Count(l => l.From == page.Url);
+        foreach (var page in run.Pages)
+        {
+            page.LinkExtractionLimitReached = false;
+            page.OutboundLinks = run.Links.Count(l => l.From == page.Url);
+        }
+        return run;
+    }
+
+    private static RunSnapshot SiteWithAdditions(int day, string source)
+    {
+        var run = Site(day);
+        for (var i = 0; i < 6; i++)
+        {
+            var section = run.StartUrl + i + "/";
+            var from = section + source;
+            run.Links.Add(Link(from, section + "C"));
+            run.Pages.Single(p => p.Url == from).OutboundLinks++;
+        }
         return run;
     }
 
@@ -199,18 +216,8 @@ public sealed class BenchmarkTests : IDisposable
     {
         const string model = LinkRankings.PredictionModel;
         var first = Site(0);
-        var second = Site(10);
-        var third = Site(20);
-        foreach (var run in new[] { second, third })
-        {
-            for (var i = 0; i < 6; i++)
-            {
-                var section = run.StartUrl + i + "/";
-                var from = section + (run == second ? "A" : "D");
-                run.Links.Add(Link(from, section + "C"));
-                run.Pages.Single(p => p.Url == from).OutboundLinks++;
-            }
-        }
+        var second = SiteWithAdditions(10, "A");
+        var third = SiteWithAdditions(20, "D");
         var middle = Save("b", second);
         var report = Evaluate(new { split = "temporal", earlier = Save("a", first), later = middle },
             new { split = "temporal", earlier = middle, later = Save("c", third) });
@@ -314,6 +321,60 @@ public sealed class BenchmarkTests : IDisposable
         Assert.Equal(0, metric.Added);
         Assert.Equal(0, metric.Unknown);
         Assert.Equal(0, metric.PrecisionAtK);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Extraction_cap_in_either_capture_blocks_apparent_additions_and_absences(bool earlierCapped)
+    {
+        var first = Site(0);
+        var last = Site(10);
+        var top = LinkRankings.Fit(first).Orders.Single(r => r.Model == LinkRankings.Baseline).Rows[0];
+        var source = (earlierCapped ? first : last).Pages.Single(p => p.Url == top.From);
+        source.LinkExtractionLimitReached = true;
+        Assert.True(source.OutboundLinks < 2000);
+        if (earlierCapped)
+        {
+            last.Links.Add(Link(top.From, top.To));
+            last.Pages.Single(p => p.Url == top.From).OutboundLinks++;
+        }
+
+        var result = Evaluate(new { split = "temporal", earlier = Save("first", first), later = Save("last", last) });
+        var pair = Assert.Single(result.Pairs);
+        var outcome = pair.Outcomes.Single(o => o.From == top.From && o.To == top.To);
+        Assert.Equal("unknown", outcome.Crawl);
+        Assert.False(outcome.Provisional);
+        Assert.Contains("Incomplete observations", pair.Blockers);
+        Assert.Null(pair.Metrics.Single(m => m.Model == LinkRankings.Baseline && m.K == 10).PrecisionAtK);
+    }
+
+    [Fact]
+    public void Legacy_link_capture_without_a_limit_marker_is_provisional_even_with_positive_outcomes()
+    {
+        var first = Site(0);
+        var next = SiteWithAdditions(10, "A");
+        var last = SiteWithAdditions(20, "D");
+        var earlier = Save("first", first);
+        var middle = Save("next", next);
+        var one = new { split = "temporal", earlier, later = middle };
+        var two = new { split = "temporal", earlier = middle, later = Save("last", last) };
+        var known = Evaluate(one, two);
+        Assert.All(known.Comparisons.Where(c => c.Split == "temporal"), c => Assert.True(c.Sufficient));
+
+        foreach (var page in next.Pages) page.LinkExtractionLimitReached = null;
+        File.WriteAllBytes(middle, JsonSerializer.SerializeToUtf8Bytes(next, new JsonSerializerOptions(Options)
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        }));
+        var legacy = Evaluate(one, two);
+        Assert.All(legacy.Pairs, pair =>
+        {
+            Assert.All(pair.Outcomes, outcome => Assert.True(outcome.Provisional));
+            Assert.Contains(pair.Outcomes, o => o.Crawl == "added");
+            Assert.Contains("Provisional observations", Assert.Single(pair.Blockers));
+        });
+        Assert.All(legacy.Comparisons, c => Assert.False(c.Sufficient));
     }
 
     public void Dispose() => directory.Delete(true);

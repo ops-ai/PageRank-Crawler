@@ -80,9 +80,19 @@ can look like a followed main link. The benchmark marks every such repeated
 apparent addition unknown and blocks qualification, even when some repeated
 placements may be genuine. A menu or nofollow link alone does not count.
 A newly crawled endpoint cannot enter the earlier shortlist.
-Missing or ineligible endpoints, a changed preview scope, a
-source link-count mismatch, invalid region or weight, or an apparent
-2,000-link capture cap make the observation unknown. No backfilling.
+Missing or ineligible endpoints, a changed preview scope, a source
+link-count mismatch, or invalid region or weight make the observation
+unknown. No backfilling.
+
+For each source, the crawler saves `linkExtractionLimitReached` from the
+rendered link list or the raw HTML fallback before grouping links. At
+2,000 entries the indicator is true even if later processing drops self-links
+or non-HTTP destinations. A hit in either crawl makes that source's outcomes
+unknown and prevents qualification. The retained occurrence count can also
+reveal a hit but cannot rule one out. Missing or null indicators in older
+snapshots mark affected outcomes `provisional`. The report keeps descriptive
+metrics for those windows and blocks qualification. Never fill in a missing
+indicator from the retained count.
 
 - **Precision at K** is observed additions divided by K only when every slot
   is observed. Otherwise it is null. The separate observed rate uses only

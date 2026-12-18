@@ -40,21 +40,24 @@ public sealed class ExtractedPage
     public List<string> ImgAlts { get; set; } = [];
 
     public List<ExtractedLink> Links { get; set; } = [];
+
+    // Both raw and browser extraction truncate this list before aggregation
+    // drops self-links and unsupported URLs.
+    internal bool LinkExtractionLimitReached => Links.Count >= PageExtractor.LinkExtractionLimit;
 }
 
 public static class PageExtractor
 {
+    internal const int LinkExtractionLimit = 2000;
     private static readonly Lazy<string> BrowserCollector = new(() =>
     {
         using var stream = typeof(PageExtractor).Assembly.GetManifestResourceStream(
             "PhaseTwoBrowser"
         )!;
         using var reader = new StreamReader(stream);
-        return BrowserTemplate.Replace(
-            "/* phase two */",
-            reader.ReadToEnd(),
-            StringComparison.Ordinal
-        );
+        return BrowserTemplate
+            .Replace("/* link cap */", LinkExtractionLimit.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Replace("/* phase two */", reader.ReadToEnd(), StringComparison.Ordinal);
     });
     public static string BrowserScript => BrowserCollector.Value;
     private const string BrowserTemplate = """
@@ -80,7 +83,7 @@ public static class PageExtractor
           };
           const h1 = clean((document.querySelector('h1') || {}).textContent);
           const headings = Array.from(document.querySelectorAll('h2,h3,h4,h5,h6')).map(h => clean(h.textContent)).filter(Boolean);
-          const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 2000).map(a => ({
+          const links = Array.from(document.querySelectorAll('a[href]')).slice(0, /* link cap */).map(a => ({
             href: a.href || '',
             text: clean(a.textContent).slice(0, 300),
             rel: a.getAttribute('rel') || '',
@@ -288,7 +291,7 @@ public static class PageExtractor
                 Region = Region(anchor)
             })
             .Where(link => link.Href.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || link.Href.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            .Take(2000)
+            .Take(LinkExtractionLimit)
             .ToList();
 
         return page;

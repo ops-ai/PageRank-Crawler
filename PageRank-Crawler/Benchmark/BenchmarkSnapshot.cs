@@ -9,7 +9,8 @@ namespace PageRank_Crawler.Benchmark;
 internal sealed record SnapshotId(string StartUrl, DateTimeOffset CrawledAt, string Sha256,
     int LocalPages, int LocalLinks, int IncompleteSources, CrawlLimits? Limits);
 
-internal sealed record BenchmarkSnapshot(SnapshotId Id, string Domain, RunSnapshot Run, HashSet<string> Incomplete)
+internal sealed record BenchmarkSnapshot(SnapshotId Id, string Domain, RunSnapshot Run,
+    HashSet<string> Incomplete, HashSet<string> UnverifiedLimit)
 {
     // Read only snapshot features. In particular an old crawl can carry a later
     // GSC import. Neither impressions nor stored authority estimates may enter scoring.
@@ -49,7 +50,8 @@ internal sealed record BenchmarkSnapshot(SnapshotId Id, string Domain, RunSnapsh
                 Indexable = p.Indexable, IndexableReason = p.IndexableReason, IndexableTarget = p.IndexableTarget,
                 RobotsAllowed = p.RobotsAllowed, Error = p.Error, Http = p.Http, Document = p.Document,
                 Canonical = p.Canonical, MetaRobots = p.MetaRobots, XRobotsTag = p.XRobotsTag,
-                Title = p.Title, H1 = p.H1, OutboundLinks = p.OutboundLinks
+                Title = p.Title, H1 = p.H1, OutboundLinks = p.OutboundLinks,
+                LinkExtractionLimitReached = p.LinkExtractionLimitReached
             }).ToList();
         var urls = pages.Select(p => p.Url).ToHashSet(StringComparer.Ordinal);
         if (urls.Count != pages.Count || !urls.Contains(source.StartUrl))
@@ -59,7 +61,8 @@ internal sealed record BenchmarkSnapshot(SnapshotId Id, string Domain, RunSnapsh
         var incomplete = pages.Where(page =>
         {
             var links = outgoing[page.Url];
-            return page.OutboundLinks != links.Count() || links.Sum(l => (long)l.Count) >= 2000 ||
+            return page.LinkExtractionLimitReached == true || page.OutboundLinks != links.Count() ||
+                links.Sum(l => (long)l.Count) >= PageExtractor.LinkExtractionLimit ||
                 links.Any(l => l.Count < 1 || !double.IsFinite(l.Weight) || l.Weight <= 0 ||
                     l.Region is not ("main" or "nav" or "header" or "footer" or "other"));
         }).Select(p => p.Url).ToHashSet();
@@ -72,6 +75,7 @@ internal sealed record BenchmarkSnapshot(SnapshotId Id, string Domain, RunSnapsh
         };
         var id = new SnapshotId(run.StartUrl, date, Convert.ToHexString(sha.Hash!),
             pages.Count, run.Links.Count, incomplete.Count, source.Limits);
-        return new(id, domain, run, incomplete);
+        var unverified = pages.Where(p => p.LinkExtractionLimitReached == null).Select(p => p.Url).ToHashSet();
+        return new(id, domain, run, incomplete, unverified);
     }
 }
