@@ -354,4 +354,7 @@ MigrationBackup/
 logs/
 runs/
 appsettings.local.json
+serp.local.json
+organic-run.json
+organic-run.json.*
 

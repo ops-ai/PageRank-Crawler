@@ -1,0 +1,76 @@
+{
+  "keywords": [
+    "coffee near me",
+    "espresso nearby",
+    "local coffee shops",
+    "coffee open now",
+    "drive through coffee"
+  ],
+  "locations": [
+    {
+      "location": "Columbus,Ohio,United States",
+      "target": "https://coffee.example/locations/columbus",
+      "localTerms": [
+        "Columbus"
+      ]
+    },
+    {
+      "location": "Cleveland,Ohio,United States",
+      "target": "https://coffee.example/locations/cleveland",
+      "localTerms": [
+        "Cleveland"
+      ]
+    },
+    {
+      "location": "Cincinnati,Ohio,United States",
+      "target": "https://coffee.example/locations/cincinnati",
+      "localTerms": [
+        "Cincinnati"
+      ]
+    },
+    {
+      "location": "Dayton,Ohio,United States",
+      "target": "https://coffee.example/locations/dayton",
+      "localTerms": [
+        "Dayton"
+      ]
+    },
+    {
+      "location": "Toledo,Ohio,United States",
+      "target": "https://coffee.example/locations/toledo",
+      "localTerms": [
+        "Toledo"
+      ]
+    },
+    {
+      "location": "Akron,Ohio,United States",
+      "target": "https://coffee.example/locations/akron",
+      "localTerms": [
+        "Akron"
+      ]
+    },
+    {
+      "location": "Dublin,Ohio,United States",
+      "target": "https://coffee.example/locations/dublin",
+      "localTerms": [
+        "Dublin"
+      ]
+    },
+    {
+      "location": "Westerville,Ohio,United States",
+      "target": "https://coffee.example/locations/westerville",
+      "localTerms": [
+        "Westerville"
+      ]
+    }
+  ],
+  "ownDomains": [
+    "second-brand.example"
+  ],
+  "directories": [
+    "directory.example"
+  ],
+  "storeTypes": [
+    "CafeOrCoffeeShop"
+  ]
+}

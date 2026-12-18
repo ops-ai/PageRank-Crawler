@@ -4,6 +4,8 @@ Crawls a site the way Googlebot Smartphone fetches and renders it, then reports 
 
 The latest crawl is stored in Neo4j. Each run also writes an Excel report and a snapshot under `runs/` so later crawls can be compared.
 
+For a separate, opt-in [mobile organic competitor comparison](docs/organic.md), preview a search plan offline with `dotnet run --project PageRank-Crawler -- serp plan docs/serp.example.json`. Collection requires an explicit budget and a SerpApi key.
+
 ## Prerequisites (Mac)
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)

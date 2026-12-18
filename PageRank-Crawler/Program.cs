@@ -42,6 +42,9 @@ public static class Program
         var logger = loggerFactory.CreateLogger("PageRank");
         try
         {
+            if (args[0] == "serp")
+                return await Serp.SerpCommand.RunAsync(args[1..], cancellationToken).ConfigureAwait(false);
+
             var config = ConfigLoader.Load();
             if (args[0].StartsWith("http://", StringComparison.OrdinalIgnoreCase) || args[0].StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
@@ -103,6 +106,9 @@ public static class Program
               gsc             Import Search Console and join it to the latest crawl
               gsc --csv <dir> Same, from the CSV files of a Search Console export
               report <snapshot.json> <output.xlsx>  Rebuild a workbook offline from a saved crawl
+              serp plan <config.json>                     Preview mobile organic search count offline
+              serp collect <config.json> <dir> --budget <0-40>  Use SerpApi and fetch public landing pages
+              serp replay <dir> [snapshot.json]           Rebuild comparison offline
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
               whatif <file>   Recompute indexable PageRank after link edits in a CSV
 
