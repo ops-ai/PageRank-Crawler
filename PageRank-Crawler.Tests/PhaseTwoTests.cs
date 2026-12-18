@@ -148,6 +148,7 @@ public class PhaseTwoTests
             ResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
             {
                 ["Link"] = ["</fr>; rel=\"alternate\"; hreflang=\"fr-CA\""],
+                ["Last-Modified"] = ["Sat, 01 Jan 2000 00:00:00 GMT"],
             },
         };
         var file = Path.GetTempFileName();
@@ -163,6 +164,7 @@ public class PhaseTwoTests
             Assert.True(Has(source.Study, "alternate", "parsedRegion", "CA"));
             Assert.True(Has(source.Study, "alternate", "targetStatus", "200"));
             Assert.True(Has(source.Study, "alternate", "targetLanguage", "fr"));
+            Assert.DoesNotContain(source.Study, r => r.Kind == "alternate" && r.Values.ContainsKey("lastModifiedMs"));
             Assert.DoesNotContain(target.Study, r => r.Kind == "owner");
         }
         finally
@@ -259,6 +261,54 @@ public class PhaseTwoTests
         var final = Run(5, "mobile", "0f", false, false);
         PhaseTwoHistory.Apply(final, [first]);
         Assert.True(Has(final.Pages[0].Study, "anchorHistory", "removed", "true"));
+    }
+
+    [Fact]
+    public void Alternate_time_is_an_observation_bound_and_skips_unverified_samples()
+    {
+        RunSnapshot Capture(int day, string language, bool capped = false)
+        {
+            var page = Page();
+            page.Document!.Raw!.SampleLimitReached = capped;
+            var fp = EvidenceRecord.At("fingerprint", page.Url, "raw");
+            fp.Put("comparison", "mobile");
+            fp.Put("complete", true);
+            var alt = EvidenceRecord.At("alternate", Site.AbsoluteUri, "raw HTML");
+            alt.Put("url", Site.AbsoluteUri);
+            alt.Put("language", language);
+            page.Study.AddRange([fp, alt]);
+            return new() { StartUrl = page.Url, Host = Site.Host, Pages = [page],
+                PhaseTwoVersion = PhaseTwoCatalog.Version, CrawledAt = new(2025, 1, day, 0, 0, 0, TimeSpan.Zero) };
+        }
+        var initial = Capture(1, "en");
+        var partial = Capture(2, "fr", true);
+        var later = Capture(3, "fr");
+        var current = Capture(4, "fr");
+        PhaseTwoHistory.Apply(later, [partial]);
+        Assert.DoesNotContain(later.Pages[0].Study, r => r.Values.ContainsKey("lastModifiedMs"));
+        PhaseTwoHistory.Apply(current, [initial, partial, later]);
+        var values = Assert.Single(current.Pages[0].Study, r => r.Kind == "alternate").Values;
+        Assert.Equal(initial.CrawledAt.ToUnixTimeMilliseconds().ToString(), values["lastModifiedAfterMs"]);
+        Assert.Equal(later.CrawledAt.ToUnixTimeMilliseconds().ToString(), values["lastModifiedMs"]);
+    }
+
+    [Fact]
+    public async Task Only_eligible_assets_consume_the_twelve_request_budget()
+    {
+        var doc = new DocumentEvidence();
+        foreach (var i in Enumerable.Range(0, 13))
+        {
+            doc.ImageOccurrences.Add(new($"https://elsewhere.example/{i}", "", null, null, null, null, null));
+            doc.ImageOccurrences.Add(new($"https://wash.example/{i}/denied", "", null, null, null, null, null));
+        }
+        foreach (var i in Enumerable.Range(0, 13))
+            doc.ImageOccurrences.Add(new($"https://wash.example/{i}.png", "", null, null, null, null, null));
+        using var handler = new AssetHttp([]);
+        using var http = new HttpClient(handler);
+        await AssetCollector.CollectAsync(http, new Robots(), Site, new() { Raw = doc }, "fixture-agent", default);
+        Assert.Equal(12, handler.Calls);
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"https://wash.example/{i}.png"),
+            doc.Study.Where(r => r.Kind == "asset").Select(r => r.Subject));
     }
 
     [Fact]
