@@ -237,7 +237,7 @@ public static class ExcelReport
         package.Save();
     }
 
-    private static void EnsureLicense()
+    internal static void EnsureLicense()
     {
         if (Interlocked.Exchange(ref _licenseSet, 1) == 0)
             ExcelPackage.License.SetNonCommercialOrganization("PageRank-Crawler");

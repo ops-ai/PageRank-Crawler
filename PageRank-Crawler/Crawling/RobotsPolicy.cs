@@ -52,7 +52,7 @@ public sealed class RobotsPolicy : IRobotsPolicy
         Group? current = null;
         var sitemaps = new List<string>();
 
-        foreach (var rawLine in text.Split('\n'))
+        foreach (var rawLine in text.TrimStart('\uFEFF').Replace('\r', '\n').Split('\n'))
         {
             var line = StripComment(rawLine).Trim();
             if (line.Length == 0)
@@ -66,7 +66,7 @@ public sealed class RobotsPolicy : IRobotsPolicy
             var value = line[(colon + 1)..].Trim();
             if (field.Equals("user-agent", StringComparison.OrdinalIgnoreCase))
             {
-                if (current == null || current.Rules.Count > 0)
+                if (current == null || current.SawRule)
                 {
                     current = new Group();
                     groups.Add(current);
@@ -74,13 +74,12 @@ public sealed class RobotsPolicy : IRobotsPolicy
 
                 current.Agents.Add(value);
             }
-            else if (field.Equals("allow", StringComparison.OrdinalIgnoreCase) && current != null && value.Length > 0)
+            else if (current != null && (field.Equals("allow", StringComparison.OrdinalIgnoreCase) ||
+                field.Equals("disallow", StringComparison.OrdinalIgnoreCase)))
             {
-                current.Rules.Add(new Rule(true, value));
-            }
-            else if (field.Equals("disallow", StringComparison.OrdinalIgnoreCase) && current != null && value.Length > 0)
-            {
-                current.Rules.Add(new Rule(false, value));
+                current.SawRule = true;
+                if (value.Length > 0)
+                    current.Rules.Add(new Rule(field.Equals("allow", StringComparison.OrdinalIgnoreCase), value));
             }
             else if (field.Equals("sitemap", StringComparison.OrdinalIgnoreCase) && value.Length > 0)
             {
@@ -148,21 +147,14 @@ public sealed class RobotsPolicy : IRobotsPolicy
 
     private static Group? SelectGroup(IReadOnlyList<Group> groups, string token)
     {
-        Group? specific = null;
-        Group? wildcard = null;
-        foreach (var group in groups)
-        {
-            foreach (var agent in group.Agents)
-            {
-                if (agent == "*")
-                    wildcard ??= group;
-                else if (agent.Equals(token, StringComparison.OrdinalIgnoreCase)
-                    && (specific == null || agent.Length > specific.Agents.Max(a => a.Length)))
-                    specific = group;
-            }
-        }
+        var matching = groups.Where(g => g.Agents.Contains(token, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (matching.Count == 0) matching = groups.Where(g => g.Agents.Contains("*")).ToList();
+        if (matching.Count == 0) return null;
 
-        return specific ?? wildcard;
+        var combined = new Group();
+        combined.Agents.AddRange(matching.SelectMany(g => g.Agents));
+        combined.Rules.AddRange(matching.SelectMany(g => g.Rules));
+        return combined;
     }
 
     private static string StripComment(string line)
@@ -173,6 +165,8 @@ public sealed class RobotsPolicy : IRobotsPolicy
 
     private sealed class Group
     {
+        public bool SawRule { get; set; }
+
         public List<string> Agents { get; } = [];
 
         public List<Rule> Rules { get; } = [];
@@ -198,35 +192,31 @@ public sealed class RobotsPolicy : IRobotsPolicy
             if (anchored)
                 pattern = pattern[..^1];
 
-            return Match(pattern, 0, value, 0, anchored);
-        }
-
-        private static bool Match(string pattern, int patternIndex, string value, int valueIndex, bool anchored)
-        {
-            while (patternIndex < pattern.Length)
+            // Remember only the most recent star. Untrusted robots files must not
+            // trigger recursive backtracking on patterns like *a*a*a*a*b.
+            int p = 0, v = 0, star = -1, retry = 0;
+            while (v < value.Length)
             {
-                if (pattern[patternIndex] == '*')
+                if (p == pattern.Length && !anchored) return true;
+                if (p < pattern.Length && pattern[p] == '*')
                 {
-                    if (patternIndex == pattern.Length - 1)
-                        return true;
-
-                    for (var skip = valueIndex; skip <= value.Length; skip++)
-                    {
-                        if (Match(pattern, patternIndex + 1, value, skip, anchored))
-                            return true;
-                    }
-
-                    return false;
+                    star = p++;
+                    retry = v;
                 }
-
-                if (valueIndex >= value.Length || pattern[patternIndex] != value[valueIndex])
-                    return false;
-
-                patternIndex++;
-                valueIndex++;
+                else if (p < pattern.Length && pattern[p] == value[v])
+                {
+                    p++;
+                    v++;
+                }
+                else if (star >= 0)
+                {
+                    p = star + 1;
+                    v = ++retry;
+                }
+                else return false;
             }
-
-            return !anchored || valueIndex == value.Length;
+            while (p < pattern.Length && pattern[p] == '*') p++;
+            return p == pattern.Length;
         }
     }
 }
