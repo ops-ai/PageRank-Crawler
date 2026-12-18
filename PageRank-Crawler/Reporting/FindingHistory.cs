@@ -10,7 +10,11 @@ public sealed record HistoryRow(
     int? PreviousPages, int ObservedPages, int? NetChange,
     IReadOnlyList<string> Added, IReadOnlyList<string> Removed, IReadOnlyList<string> Unverified,
     string ScopeNote, IReadOnlyList<string> Predecessors, IReadOnlyList<FindingEvidence> PriorEvidence,
-    string Subject, string Check, bool HasCurrent);
+    string Subject, string Check, bool HasCurrent)
+{
+    // Subject lists can include query terms. Only page membership determines reach.
+    internal bool PageMixChanged { get; init; }
+}
 
 public static class FindingHistory
 {
@@ -25,7 +29,9 @@ public static class FindingHistory
             ? uri.GetLeftPart(UriPartial.Query) : run.StartUrl;
 
     private static bool Earlier(RunSnapshot current, RunSnapshot prior) =>
-        prior.CrawledAt != default && prior.CrawledAt < current.CrawledAt && Host(prior) == Host(current);
+        prior.CrawledAt != default && prior.CrawledAt < current.CrawledAt && Host(prior) == Host(current) &&
+        Start(prior) == Start(current) && Uri.TryCreate(current.StartUrl, UriKind.Absolute, out var uri) &&
+        uri.Scheme is "http" or "https" && uri.Host.TrimEnd('.') == Host(current);
 
     public static IReadOnlyList<HistoryRow> Compare(RunSnapshot current, IEnumerable<RunSnapshot> prior) =>
         Fold(current, prior.Where(run => Earlier(current, run)).OrderBy(run => run.CrawledAt)
@@ -92,15 +98,22 @@ public static class FindingHistory
     // constructing lookups or applying any observations to the running history.
     private static bool Readable(RunSnapshot run)
     {
+        static bool ValidStudy(List<EvidenceRecord>? study) =>
+            study?.All(r => r?.Kind != null && r.Subject != null && r.Source != null &&
+                r.Values?.Values.All(v => v != null) == true) == true;
+
         static bool ValidDocument(DocumentEvidence? doc) =>
-            doc == null || doc.Anchors?.All(a => a?.Href != null) == true;
+            doc == null || (doc.Anchors?.All(a => a?.Href != null) == true && ValidStudy(doc.Study) &&
+                doc.Alternates?.All(a => a?.Name != null && a.Value != null) == true);
 
         return run.CrawledAt != default && run.Host != null && run.StartUrl != null &&
             run.Pages?.All(p => p is { Url: not null, Title: not null, H1: not null, Canonical: not null,
-                IndexableReason: not null, CoverageState: not null, JsonLdTypes: not null,
+                MetaDescription: not null, IndexableReason: not null, CoverageState: not null, JsonLdTypes: not null,
                 MetaRobots: not null, XRobotsTag: not null } &&
                 p.Redirects?.All(h => h?.From != null && h.To != null) == true &&
-                ValidDocument(p.Document?.Raw) && ValidDocument(p.Document?.Rendered)) == true &&
+                ValidStudy(p.Study) && ValidDocument(p.Document?.Raw) && ValidDocument(p.Document?.Rendered)) == true &&
+            (run.OptionalImports == null || run.OptionalImports.Crux?.All(c => c?.Page != null &&
+                c.Subject != null && c.FormFactor != null && c.Scope != null) == true) &&
             run.Pages.DistinctBy(p => p.Url).Count() == run.Pages.Count &&
             run.Issues?.All(i => i?.Code != null && i.Url != null && i.Detail != null) == true &&
             run.Links?.All(l => l?.From != null && l.To != null) == true &&
@@ -160,7 +173,10 @@ public static class FindingHistory
         Broken => new(e.Check, e.Subject, e.SourceUrl),
         "near-duplicate" when e.TargetUrl != null => string.CompareOrdinal(e.Subject, e.TargetUrl) < 0
             ? new(e.Check, e.Subject, e.TargetUrl) : new(e.Check, e.TargetUrl, e.Subject),
-        "striking-distance" or "query-missing-from-keywords" or "keyword-cannibalization" =>
+        "rendered-content-loss" or "rendered-noindex-change" or "repeated-description" or
+            "location-doorway-review" => new(e.Check, e.PageUrl ?? e.Subject),
+        "poor-crux" or "hreflang-return-link" or
+            "striking-distance" or "query-missing-from-keywords" or "keyword-cannibalization" =>
             new(e.Check, e.Subject, e.PageUrl),
         _ when e.Surface.Length > 0 => new(e.Check, finding.Subject),
         _ => new(e.Check, e.Subject)
@@ -198,7 +214,10 @@ public static class FindingHistory
                 track.Cleared = null;
             }
             foreach (var (key, track) in tracks)
-                if (!positives.ContainsKey(key) && coverage.Clear(key, track.Previous ?? track.Current!))
+                // A clear between two positives must be comparable in both directions. An
+                // older reimport after that clear does not prove a regression.
+                if (!positives.ContainsKey(key) && (track.Previous == null || coverage.Clear(key, track.Previous)) &&
+                    (track.Current == null || coverage.Clear(key, track.Current)))
                     track.Cleared = run.CrawledAt;
         }
 
@@ -231,7 +250,12 @@ public static class FindingHistory
         var oldPages = Pages(before);
         var pages = Pages(active);
         var reference = active.FirstOrDefault() ?? before.FirstOrDefault() ?? deferred[0];
+        // A group may contain continuing members and pages never checked before. A positive
+        // today establishes reach, but only a previously verified clear establishes an increase.
+        var incomplete = tracks.Any(t => t.Current != null && t.Cleared == null &&
+            (t.Previous == null || !Comparable(t.Current, t.Previous)));
         var notes = new List<string>();
+        if (incomplete && status != "Baseline") notes.Add("Some current pages lack a comparable prior check.");
         if (deferred.Length > 0) notes.Add("Comparable recheck unavailable. Review the saved inputs and crawl coverage.");
         if (status == "Baseline") notes.Add("First comparable observation.");
         if (gaps > 0) notes.Add($"History gap ({gaps} unreadable or missing snapshots).");
@@ -241,11 +265,14 @@ public static class FindingHistory
         return new(id, status, status == "Resolved" || lastClear ? "Clear" : "Present",
             last == default(DateTimeOffset) ? null : last,
             status == "Baseline" ? null : oldPages.Count, pages.Count,
-            status == "Baseline" || deferred.Length > 0 ? null : pages.Count - oldPages.Count,
+            incomplete || deferred.Length > 0 ? null : pages.Count - oldPages.Count,
             status == "Baseline" ? [] : Subjects(active).Except(Subjects(before)).ToArray(),
             Subjects(cleared).Except(Subjects(active)).Except(Subjects(deferred)).ToArray(), Subjects(deferred), string.Join(" ", notes),
             tracks.Select(t => t.Previous?.Id).OfType<string>().Distinct().Order().ToArray(),
-            tracks.Where(t => t.Previous != null).SelectMany(t => t.Previous!.Evidence).ToArray(), reference.Subject, reference.Family, active.Length > 0);
+            tracks.Where(t => t.Previous != null).SelectMany(t => t.Previous!.Evidence).ToArray(), reference.Subject, reference.Family, active.Length > 0)
+        {
+            PageMixChanged = !pages.SetEquals(oldPages)
+        };
 
         static HashSet<string> Pages(Observation[] rows) => rows.SelectMany(o => o.Evidence)
             .SelectMany(e => e.Check == "near-duplicate" ? new[] { e.PageUrl, e.TargetUrl } : [e.PageUrl])
@@ -258,6 +285,18 @@ public static class FindingHistory
                 "near-duplicate" when e.TargetUrl != null => [e.Subject, e.TargetUrl],
                 _ => [e.PageUrl ?? e.Subject]
             }).Distinct().Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool Comparable(Observation current, Observation previous)
+    {
+        var evidence = current.Evidence[0];
+        if (evidence.Surface.Length > 0 || evidence.Check is "poor-crux" or "indexable-not-indexed" or "google-canonical-mismatch")
+            return evidence.ObservedAt > previous.Evidence[0].ObservedAt;
+        if (evidence.Check is "striking-distance" or "query-missing-from-keywords" or "gsc-page-not-crawled")
+            return current.Scope?.Comparable(previous.Scope, true) == true;
+        if (evidence.Check is "high-pagerank-low-impressions" or "keyword-on-low-pagerank-page")
+            return false;
+        return current.Limits == previous.Limits && current.Representation == previous.Representation;
     }
 
     // Whitelist only positive evidence of a clean check. Absence in Issues, an unrelated
@@ -287,6 +326,18 @@ public static class FindingHistory
             var (check, subject, source) = key;
             var evidence = observation.Evidence[0];
             bool comparable = observation.Start == StartUrl && observation.Limits == run.Limits;
+            if (check == "poor-crux")
+                return source != null && Fetched(source, out var measured) &&
+                    (measured.FinalUrl == "" || measured.FinalUrl == source) &&
+                    SignalChecks.CanRecheckCrux(run, evidence, run.CrawledAt > observation.At);
+            if (check == "hreflang-return-link")
+                return comparable && source != null && Representation(source) == observation.Representation &&
+                    Fetched(source, out var origin) && SignalChecks.CanRecheck(check, origin) &&
+                    Fetched(subject, out var destination) && SignalChecks.CanRecheck(check, destination) &&
+                    origin.Diagnostics!.Alternates.Any(a => a.Target == subject && !string.IsNullOrWhiteSpace(a.Language)) &&
+                    destination.Study.Any(r => r.Kind == "alternate" && r.Subject == source &&
+                        r.Source is "raw HTML" or "rendered DOM" or "HTTP Link" or "sitemap" &&
+                        !string.IsNullOrWhiteSpace(r.Values.GetValueOrDefault("language")));
             if (evidence.Surface.Length > 0)
             {
                 // These checks emit Context only for a successful comparison. Other
@@ -342,6 +393,15 @@ public static class FindingHistory
                 return false;
             return check switch
             {
+                "rendered-content-loss" or "rendered-noindex-change" =>
+                    comparable && SignalChecks.CanRecheck(check, page),
+                // Cluster checks are rebuilt from the snapshot. All former peers must still
+                // be eligible for the detector before an absent member can count as cleared.
+                "repeated-description" or "location-doorway-review" =>
+                    comparable && observation.Members.Length >= 2 && observation.Members.All(url =>
+                        Fetched(url, out var peer) && (check == "location-doorway-review"
+                            ? SignalChecks.CanRecheckLocation(peer, observation.Subject)
+                            : SignalChecks.CanRecheck(check, peer))),
                 "not-fetched" or "robots-blocked-but-linked" => true,
                 "redirect-chain" or "redirect-loop" => page.Redirects.Count == 0 && page.FinalUrl == subject ||
                     page.Redirects is [var hop] && hop.From == subject && hop.To != subject && hop.To == page.FinalUrl,
@@ -367,7 +427,8 @@ public static class FindingHistory
                     && pages.Values.Count(p => p.Indexable && Field(p).Equals(Field(page), StringComparison.OrdinalIgnoreCase)) == 1,
                 "near-duplicate" => source != null && Fetched(source, out var other) &&
                     Fingerprint(page, out var a) && Fingerprint(other, out var b) && Analysis.SimHash.Distance(a, b) > 3,
-                "gsc-page-not-crawled" => run.GscImported && page.HasSearchPerformanceRow == true,
+                "gsc-page-not-crawled" => page.HasSearchPerformanceRow == true &&
+                    Scope?.Comparable(observation.Scope, run.CrawledAt > observation.At) == true,
                 "indexable-not-indexed" => indexed && inspection && page.IndexVerdict == "PASS" &&
                     !page.CoverageState.Contains("not indexed", StringComparison.OrdinalIgnoreCase) &&
                     !page.CoverageState.Contains("excluded", StringComparison.OrdinalIgnoreCase),
