@@ -128,10 +128,12 @@ internal static class AssetCollector
             )
             .Concat(doc.ImageOccurrences.Select(i => new Reference(i.Url, "image")))
             .Distinct()
-            .Take(12)
             .ToArray();
+        var remaining = 12;
         foreach (var reference in refs)
         {
+            if (remaining == 0)
+                break;
             if (
                 !Uri.TryCreate(basis, reference.Url, out var url)
                 || url.UserInfo.Length != 0
@@ -141,6 +143,7 @@ internal static class AssetCollector
                 || reference.Url.Contains("[redacted]", StringComparison.Ordinal)
             )
                 continue;
+            remaining--;
             var a = EvidenceRecord.At(
                 reference.Kind == "image" ? "asset" : "relatedAsset",
                 url.AbsoluteUri,
