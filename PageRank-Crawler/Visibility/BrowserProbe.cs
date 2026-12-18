@@ -86,13 +86,16 @@ internal static class BrowserProbe
             .Intersect(targets, StringComparer.Ordinal)
             .ToList();
         r.RequestUrl = url;
-        r.FinalUrl = EvidenceRecord.Clean(page.Url);
+        r.FinalUrl = Destination(page.Url, normalizer);
         r.Mode = mode;
         r.Status = status;
         r.At = DateTimeOffset.UtcNow;
         r.AcceptLanguage = language;
         return r;
     }
+
+    internal static string Destination(string url, Crawling.UrlNormalizer normalizer) =>
+        EvidenceRecord.Clean(normalizer.Normalize(url) ?? url);
 
     private const string Script = """
         async ({facts,targets,player,parking})=>{
