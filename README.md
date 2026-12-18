@@ -240,6 +240,8 @@ The report also checks for a drop of at least 75% from 100 or more HTML words af
 
 ### Organic search and launch checks
 
+See [dated search demand and competitor comparisons](docs/demand.md) for optional local exports, market-specific Search Console pairs and comparisons with link communities.
+
 Use `--search-plan plan.json` with crawl, gsc or report. Every field is optional. Use the same plan on replay. Keep it outside source control if it includes customer data.
 
 ```json

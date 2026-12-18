@@ -106,6 +106,7 @@ public static class ExcelReport
         TopicSheets.Write(package, snapshot, limit);
         NegativeSignalSheet.Write(package, signals, destinations, limit);
         SearchSheets.Write(package, snapshot, inputs.Search, sites, limit);
+        DemandSheets.Write(package, snapshot, inputs.Search, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         if (inputs.Mode == LocationMode.Cities)
             CitySheets.Write(package, snapshot, sites, limit);

@@ -104,6 +104,8 @@ internal static class ReportPublisher
     {
         if (paths.Count is < 1 or > 2)
             throw new ArgumentException("Specify one or two report paths.", nameof(paths));
+        foreach (var file in inputs.Search.Demand.SelectMany(sample => sample.Paths))
+            Protect(file, paths.ToArray());
         var host = Host(run);
         var current = paths.Count == 2 || host.Length > 0 && SameFile(paths[0], $"{host}.xlsx");
         var archive = Path.GetFullPath(paths[^1]);
