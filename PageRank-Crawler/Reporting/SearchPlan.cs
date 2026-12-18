@@ -11,12 +11,15 @@ internal sealed record SearchOpportunity(string Query, string Brand, string Bran
 internal static class SearchPlan
 {
     internal static IReadOnlyList<SearchOpportunity> Build(RunSnapshot run, IReadOnlyCollection<string> brands,
-        IReadOnlyDictionary<string, string> targets, IReadOnlyCollection<string>? ambiguousBrands = null)
+        IReadOnlyDictionary<string, string> targets, IReadOnlyCollection<string>? ambiguousBrands = null,
+        RunSnapshot? candidate = null)
     {
         var aliases = Phrases(brands);
         var ambiguous = Phrases(ambiguousBrands ?? []);
         var manual = targets.ToLookup(t => LocalKeywords.Words(t.Key), t => t.Value);
-        var candidates = Candidates(run);
+        var candidates = Candidates(candidate ?? run);
+        var baselineOrigin = Origin(run);
+        var candidateOrigin = Origin(candidate);
         var csv = run.Gsc?.Csv;
         var verifyScope = csv != null && csv.Filter("Search type")?.Trim().ToLowerInvariant() is not ("web" or "web (text-based)");
         var comparable = Comparable(run.Gsc);
@@ -41,7 +44,7 @@ internal static class SearchPlan
             var pages = Sort(currentPairs[query]);
             var priorPages = Sort(previousPairs[query]);
             var competition = pages.Any(p => p.Page != pages[0].Page);
-            var (alignment, mismatch) = Alignment(pages, target);
+            var (alignment, mismatch) = Alignment(pages, target, baselineOrigin, candidateOrigin);
 
             // A duplicate property key has no defensible total. Preserve current rows without inferring a change.
             var rows = current[query].ToArray();
@@ -78,17 +81,30 @@ internal static class SearchPlan
             rows.Where(r => csv == null && r.Page.Length > 0).ToLookup(r => r.Query);
     }
 
-    private static (string Label, bool Mismatch) Alignment(GscQueryRow[] pages, string target)
+    private static string? Origin(RunSnapshot? run) =>
+        Uri.TryCreate(run?.StartUrl, UriKind.Absolute, out var url) && url.Scheme is "https" or "http"
+            ? url.GetLeftPart(UriPartial.Authority) : null;
+
+    private static (string Label, bool Mismatch) Alignment(GscQueryRow[] pages, string target,
+        string? baselineOrigin, string? candidateOrigin)
     {
         if (pages.Length == 0) return ("Unknown landing page", false);
         if (target == "") return ("Unknown target", false);
-        var match = pages.FirstOrDefault(p => p.Page == target);
+        // Compare the candidate's path only across this exact pair of crawl origins.
+        // The report must retain both physical URLs, including path case, slash and query.
+        var compared = target;
+        if (baselineOrigin != null && candidateOrigin != null && baselineOrigin != candidateOrigin &&
+            Uri.TryCreate(target, UriKind.Absolute, out var url) && url.GetLeftPart(UriPartial.Authority) == candidateOrigin)
+            compared = baselineOrigin + url.PathAndQuery;
+        var match = pages.FirstOrDefault(p => p.Page == compared);
         if (match == null) return ("Mismatch – target absent from returned pages", true);
 
         // URL order only stabilizes the display. It cannot establish which page led.
         bool Tied(GscQueryRow page) => page.Impressions == pages[0].Impressions && page.Clicks == pages[0].Clicks;
         if (!Tied(match)) return ("Mismatch – another page leads", true);
-        return (pages.Any(p => p.Page != target && Tied(p)) ? "Target tied for lead" : "Leading page matches", false);
+        if (pages.Any(p => p.Page != compared && Tied(p)))
+            return (compared == target ? "Target tied for lead" : "Target path tied for lead", false);
+        return (compared == target ? "Leading page matches" : "Leading path matches", false);
     }
 
     private static bool Comparable(GscSummary? gsc)

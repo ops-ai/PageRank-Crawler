@@ -139,6 +139,51 @@ public sealed class SearchPlanTests
     }
 
     [Fact]
+    public void Project_only_for_alignment_and_infer_the_target_from_the_candidate()
+    {
+        var baseline = Imported();
+        baseline.Queries = [Row(page: First + "?plan=A")];
+        baseline.Pages = [new() { Url = Second, StatusCode = 200, Indexable = true }];
+        baseline.KeywordHits = [new() { Keyword = Term, Url = Second, TitleHits = 1 }];
+        var candidate = Run();
+        candidate.StartUrl = "https://stage.test:8443/preview";
+        const string target = "https://stage.test:8443/Store?plan=A";
+        candidate.Pages = [new() { Url = target, StatusCode = 200, Indexable = true }];
+        candidate.KeywordHits = [new() { Keyword = Term, Url = target, H1Hits = 1 }];
+
+        var row = Assert.Single(SearchPlan.Build(baseline, [], new Dictionary<string, string>(), candidate: candidate));
+        Assert.Equal("Leading path matches", row.Alignment);
+        Assert.Equal(target, row.TargetUrl);
+        Assert.Equal(First + "?plan=A", Assert.Single(row.Pages).Page);
+        Assert.DoesNotContain("redirects", row.NextStep);
+        candidate.KeywordHits.Clear();
+        Assert.Empty(Assert.Single(SearchPlan.Build(baseline, [], new Dictionary<string, string>(), candidate: candidate)).TargetUrl);
+    }
+
+    [Theory]
+    [InlineData("https://stage.test/Store", First, "Leading path matches")]
+    [InlineData(First, First, "Leading page matches")]
+    [InlineData("https://stage.test/Store", Second, "Mismatch")]
+    [InlineData("https://stage.test/Store/", First, "Mismatch")]
+    [InlineData("https://stage.test/Store?plan=A", First, "Mismatch")]
+    [InlineData("https://stage.test:8443/Store", First, "Mismatch")]
+    [InlineData("http://stage.test/Store", First, "Mismatch")]
+    [InlineData("https://stage.test.other.test/Store", First, "Mismatch")]
+    [InlineData("https://stage.test/Store", "https://other.test/Store", "Mismatch")]
+    public void Only_the_crawl_origins_can_share_an_exact_path_and_query(string target, string observed, string expected)
+    {
+        var baseline = Imported();
+        baseline.Queries = [Row(page: observed)];
+        var candidate = Run();
+        candidate.StartUrl = "https://stage.test/";
+        var row = Assert.Single(SearchPlan.Build(baseline, [], new Dictionary<string, string> { [Term] = target },
+            candidate: candidate));
+        Assert.StartsWith(expected, row.Alignment);
+        Assert.Equal(target, row.TargetUrl);
+        Assert.Equal(observed, Assert.Single(row.Pages).Page);
+    }
+
+    [Fact]
     public void Proposed_new_urls_need_no_crawl_or_query_history()
     {
         var row = Assert.Single(SearchPlan.Build(Run(), [], new Dictionary<string, string> { [Term] = Second }));
