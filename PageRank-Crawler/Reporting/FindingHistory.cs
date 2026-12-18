@@ -157,7 +157,7 @@ public static class FindingHistory
 
     private sealed record Key(string Check, string Subject, string? Page = null);
     private sealed record Observation(string Id, string Family, string Subject, DateTimeOffset At,
-        CrawlLimits? Limits, string Start, string? Representation, string[] Members, FindingEvidence[] Evidence, QueryScope? Scope);
+        CrawlLimits? Limits, string Start, string? Representation, string? Profile, string[] Members, FindingEvidence[] Evidence, QueryScope? Scope);
 
     private sealed class Track(Observation? current)
     {
@@ -166,6 +166,7 @@ public static class FindingHistory
         public DateTimeOffset? Cleared { get; set; }
         public bool Open => Previous != null && Cleared == null;
         public bool Removed { get; set; }
+        public bool Stale { get; set; }
     }
 
     private static Key Identity(Finding finding, FindingEvidence e) => e.Check switch
@@ -193,7 +194,7 @@ public static class FindingHistory
                 var key = group.Key;
                 var page = key.Check == Broken ? key.Page : group.First().PageUrl;
                 result[key] = new(finding.Id, finding.Family, finding.Subject, run.CrawledAt, run.Limits,
-                    coverage.StartUrl, coverage.Representation(page), members, group.ToArray(), coverage.Scope);
+                    coverage.StartUrl, coverage.Representation(page), coverage.Profile(page), members, group.ToArray(), coverage.Scope);
             }
         }
         return result;
@@ -203,12 +204,18 @@ public static class FindingHistory
     {
         var now = new Coverage(current);
         var tracks = Observations(current, now).ToDictionary(pair => pair.Key, pair => new Track(pair.Value));
+        // A later crawl can import an older field-data export. Keep the latest measurement
+        // per URL, device and metric, including good periods before the first poor import.
+        var latest = new Dictionary<Key, DateTimeOffset>();
         foreach (var run in ordered)
         {
             var coverage = new Coverage(run);
             var positives = Observations(run, coverage);
+            foreach (var (key, period) in coverage.Periods)
+                if (period > latest.GetValueOrDefault(key)) latest[key] = period;
             foreach (var (key, positive) in positives)
             {
+                if (key.Check == "poor-crux" && positive.Evidence[0].ObservedAt < latest.GetValueOrDefault(key)) continue;
                 if (!tracks.TryGetValue(key, out var track)) tracks.Add(key, track = new(null));
                 track.Previous = positive;
                 track.Cleared = null;
@@ -216,7 +223,8 @@ public static class FindingHistory
             foreach (var (key, track) in tracks)
                 // A clear between two positives must be comparable in both directions. An
                 // older reimport after that clear does not prove a regression.
-                if (!positives.ContainsKey(key) && (track.Previous == null || coverage.Clear(key, track.Previous)) &&
+                if (!positives.ContainsKey(key) && coverage.IsFresh(key, latest) &&
+                    (track.Previous == null || coverage.Clear(key, track.Previous)) &&
                     (track.Current == null || coverage.Clear(key, track.Current)))
                     track.Cleared = run.CrawledAt;
         }
@@ -228,8 +236,11 @@ public static class FindingHistory
         string Group(Track t) => t.Current?.Id ??
             (successors.GetValueOrDefault(t.Previous!.Id) is [var id] ? id : t.Previous.Id);
         foreach (var (key, track) in tracks)
+        {
+            track.Stale = !now.IsFresh(key, latest);
             if (track.Current == null)
-                track.Removed = now.Clear(key, track.Previous!);
+                track.Removed = !track.Stale && now.Clear(key, track.Previous!);
+        }
 
         var gaps = current.Study.Count(r => r.Kind == "historyGap");
         return tracks.Values.Where(t => t.Current != null || t.Open || !t.Removed).GroupBy(Group)
@@ -252,16 +263,18 @@ public static class FindingHistory
         var reference = active.FirstOrDefault() ?? before.FirstOrDefault() ?? deferred[0];
         // A group may contain continuing members and pages never checked before. A positive
         // today establishes reach, but only a previously verified clear establishes an increase.
-        var incomplete = tracks.Any(t => t.Current != null && t.Cleared == null &&
-            (t.Previous == null || !Comparable(t.Current, t.Previous)));
+        var incomplete = tracks.Any(t => t.Current != null && (t.Stale || t.Cleared == null &&
+            (t.Previous == null || !Comparable(t.Current, t.Previous))));
         var notes = new List<string>();
         if (incomplete && status != "Baseline") notes.Add("Some current pages lack a comparable prior check.");
         if (deferred.Length > 0) notes.Add("Comparable recheck unavailable. Review the saved inputs and crawl coverage.");
         if (status == "Baseline") notes.Add("First comparable observation.");
         if (gaps > 0) notes.Add($"History gap ({gaps} unreadable or missing snapshots).");
         var lastClear = status == "Unverified" && before.Length == 0;
+        var verified = tracks.Where(t => t.Current != null)
+            .Select(t => t.Stale ? t.Previous ?? t.Current! : t.Current!).ToArray();
         var last = lastClear ? tracks.Max(t => t.Cleared) : status == "Resolved" ? at :
-            (active.Length > 0 ? active : deferred).Max(o => o.Evidence.Max(e => e.ObservedAt ?? o.At));
+            (verified.Length > 0 ? verified : deferred).Max(o => o.Evidence.Max(e => e.ObservedAt ?? o.At));
         return new(id, status, status == "Resolved" || lastClear ? "Clear" : "Present",
             last == default(DateTimeOffset) ? null : last,
             status == "Baseline" ? null : oldPages.Count, pages.Count,
@@ -296,8 +309,17 @@ public static class FindingHistory
             return current.Scope?.Comparable(previous.Scope, true) == true;
         if (evidence.Check is "high-pagerank-low-impressions" or "keyword-on-low-pagerank-page")
             return false;
-        return current.Limits == previous.Limits && current.Representation == previous.Representation;
+        return current.Limits == previous.Limits && current.Representation == previous.Representation &&
+            SameProfile(evidence.Check, current.Profile, previous.Profile);
     }
+
+    private static bool SameProfile(string check, string? current, string? previous) => check switch
+    {
+        "rendered-content-loss" or "rendered-noindex-change" => current != null && current == previous,
+        "rendered-only-links" or "rendered-only-content" or "location-doorway-review" or
+            "repeated-description" or "hreflang-return-link" => current == previous,
+        _ => true
+    };
 
     // Whitelist only positive evidence of a clean check. Absence in Issues, an unrelated
     // successful page fetch or a missing optional input is never enough.
@@ -310,6 +332,20 @@ public static class FindingHistory
         private readonly ILookup<string, KeywordHit> keywords = run.KeywordHits.ToLookup(h => h.Keyword,
             StringComparer.Ordinal);
         private readonly ILookup<(string, string), GscQueryRow> queries = run.Queries.ToLookup(q => (q.Query, q.Page));
+
+        public Dictionary<Key, DateTimeOffset> Periods { get; } = SignalChecks.CruxPeriods(run)
+            .GroupBy(r => new Key("poor-crux", r.Subject, r.Page)).ToDictionary(g => g.Key, g => g.Max(r => r.End));
+
+        public bool IsFresh(Key key, Dictionary<Key, DateTimeOffset> latest) =>
+            key.Check != "poor-crux" || Periods.GetValueOrDefault(key) >= latest.GetValueOrDefault(key);
+
+        // PageFetcher hashes the user agent, viewport and representation into this field.
+        public string? Profile(string? url)
+        {
+            if (url == null || !pages.TryGetValue(url, out var page)) return null;
+            var profile = page.Study.FirstOrDefault(r => r.Kind == "fingerprint")?.Values.GetValueOrDefault("comparison");
+            return string.IsNullOrWhiteSpace(profile) ? null : profile;
+        }
 
         public string? Representation(string? url) =>
             url == null || !pages.TryGetValue(url, out var p) ? null :
@@ -330,6 +366,7 @@ public static class FindingHistory
                 return source != null && Fetched(source, out var measured) &&
                     (measured.FinalUrl == "" || measured.FinalUrl == source) &&
                     SignalChecks.CanRecheckCrux(run, evidence, run.CrawledAt > observation.At);
+            if (!SameProfile(check, Profile(evidence.PageUrl), observation.Profile)) return false;
             if (check == "hreflang-return-link")
                 return comparable && source != null && Representation(source) == observation.Representation &&
                     Fetched(source, out var origin) && SignalChecks.CanRecheck(check, origin) &&
