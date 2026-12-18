@@ -312,7 +312,7 @@ public static class PageExtractor
             }
         }
 
-        var grouped = new Dictionary<string, SnapshotLink>(StringComparer.Ordinal);
+        var grouped = new Dictionary<(string Target, string Region, bool Nofollow), SnapshotLink>();
         foreach (var link in rendered.Links)
         {
             var target = normalizer.Normalize(link.Href, Safe(sourceUrl));
@@ -320,9 +320,10 @@ public static class PageExtractor
                 continue;
 
             var nofollow = pageNofollow || HasNofollow(link.Rel);
-            if (!grouped.TryGetValue(target, out var existing))
+            var key = (target, link.Region, nofollow);
+            if (!grouped.TryGetValue(key, out var existing))
             {
-                grouped[target] = new SnapshotLink
+                grouped[key] = new SnapshotLink
                 {
                     From = sourceUrl,
                     To = target,
@@ -338,19 +339,27 @@ public static class PageExtractor
             }
 
             existing.Count++;
-            existing.InRawHtml |= rawUrls.Contains(target);
-            existing.Nofollow &= nofollow;
-            if (RegionRank(link.Region) > RegionRank(existing.Region))
-            {
-                existing.Region = link.Region;
-                existing.Weight = RegionWeight(link.Region);
-            }
-
             if (!string.IsNullOrWhiteSpace(link.Text) && !existing.AnchorText.Contains(link.Text, StringComparison.OrdinalIgnoreCase))
                 existing.AnchorText = TrimAnchor(existing.AnchorText.Length == 0 ? link.Text : existing.AnchorText + " | " + link.Text);
         }
 
-        return grouped.Values.ToList();
+        // Preserve one vote per URL pair. A nofollow placement cannot lend its
+        // weight or region to a followed link elsewhere on the same page.
+        var result = new List<SnapshotLink>();
+        foreach (var group in grouped.Values.GroupBy(link => link.To, StringComparer.Ordinal))
+        {
+            var best = group.OrderBy(link => link.Nofollow).ThenByDescending(link => RegionRank(link.Region)).First();
+            if (group.Count() > 1)
+            {
+                best.Placements = group.Select(link => new LinkPlacement(
+                    link.Region, link.Nofollow, link.AnchorText, link.Count, link.Weight)).ToList();
+                best.Count = group.Sum(link => link.Count);
+                best.AnchorText = TrimAnchor(string.Join(" | ", group.Select(link => link.AnchorText)
+                    .Where(text => text.Length != 0).Distinct(StringComparer.OrdinalIgnoreCase)));
+            }
+            result.Add(best);
+        }
+        return result;
     }
 
     public static int CountWords(string? text)

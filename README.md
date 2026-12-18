@@ -2,18 +2,18 @@
 
 Crawls a site the way Googlebot Smartphone fetches and renders it, then reports how Google is likely to interpret that crawl: which URLs are indexable, where PageRank actually flows, which keywords have a clear target page, and how that compares with Search Console.
 
-The latest crawl is stored in Neo4j. Each run also writes an Excel report and a snapshot under `runs/` so later crawls can be compared.
+Each run writes a local snapshot and Excel report under `runs/`. **Neo4j storage is now opt-in.** Set `PAGERANK_Neo4j__Enabled=true` to [retain graph history](#neo4j). Existing database contents stay in place.
 
 For a separate, opt-in [mobile organic competitor comparison](docs/organic.md), preview a search plan offline with `dotnet run --project PageRank-Crawler -- serp plan docs/serp.example.json`. Collection requires an explicit budget and a SerpApi key.
 
 ## Prerequisites (Mac)
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+- Optional for Neo4j, [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 - [.NET 11 SDK](https://dotnet.microsoft.com/download)
 - [Google Chrome](https://www.google.com/chrome/) installed in `/Applications`, or set `CHROME_PATH`
 - Optional, for Excel column auto-fit: `brew install mono-libgdiplus`
 
-## Start Neo4j (Docker)
+## Optional Neo4j setup (Docker)
 
 From the repo root:
 
@@ -36,14 +36,7 @@ Wait until healthy:
 docker compose ps
 ```
 
-Stop / reset:
-
-```bash
-docker compose down          # keep data
-docker compose down -v       # wipe volumes
-```
-
-The report is still written if Neo4j is down. The graph is not.
+Use `docker compose down` to stop the service and keep its volumes. With storage disabled, crawl and Search Console commands skip the connection entirely. If the database is unavailable the crawler keeps local scores and still writes the report.
 
 ## Run a crawl
 
@@ -82,13 +75,13 @@ dotnet build PageRank-Crawler -c Release
   origin=https://staging.example.com
   token=$(cloudflared access login --no-verbose "$origin") || exit 1
   test -n "$token" || exit 1
-  PAGERANK_Neo4j__Uri=bolt://127.0.0.1:1 \
+  PAGERANK_Neo4j__Enabled=false PAGERANK_Neo4j__Environment=preview \
   PAGERANK_CF_ACCESS_ORIGIN="$origin" PAGERANK_CF_ACCESS_TOKEN="$token" \
     dotnet PageRank-Crawler/bin/Release/net11.0/PageRank-Crawler.dll crawl "$origin/" --keywords PageRank-Crawler/keywords.txt
 )
 ```
 
-This example uses an unreachable local Neo4j port to preserve any existing graph. Expect a connection warning and local scores. Use a dedicated database instead if you need graph persistence.
+This example explicitly disables Neo4j. Enable it only if the database is authorized to retain the protected content.
 
 The crawler consumes these variables before launching Chrome. It adds Access headers only to matching requests, including robots, sitemaps, raw pages and browser assets. Protected crawls block cookies in HTTP and a temporary Chrome profile, which can change cookie-dependent content. Redirect hops are checked individually. A protected-origin 401, 403 or Access login redirect stops publication. Keep reports and screenshots private. Authenticated results describe protected content and cannot establish public Googlebot access.
 
@@ -326,44 +319,70 @@ What this does not do: synonyms (`bookstore` for `book shop`), misspellings, and
 
 ## Neo4j
 
-Uses Neo4j **4.4** (ARM-friendly on Apple Silicon) with Bolt via Neo4jClient. APOC and GDS are installed by Docker. A crawl replaces the graph. `TARGETS` replaced the old `KEYUSED` relationship.
+Use the same environment label and runs directory for the crawl and its Search Console refresh. `Neo4j:Environment` defaults to `default`. Use distinct labels and local directories for production and preview, even when they share a hostname.
+
+```bash
+export PAGERANK_Neo4j__Enabled=true
+export PAGERANK_Neo4j__Environment=production
+export PAGERANK_Crawl__RunsDirectory=runs/production
+dotnet run --project PageRank-Crawler -- crawl https://example.com/
+dotnet run --project PageRank-Crawler -- gsc
+```
+
+Set `PAGERANK_Neo4j__Uri`, `PAGERANK_Neo4j__User` and `PAGERANK_Neo4j__Password` for your Bolt endpoint. The writer uses Neo4j 4.4 syntax and needs permission to create indexes and a unique `CrawlRun.RunId` constraint. GDS 2.x provides optional analytics. Disabling the switch leaves historical data in place. Offline `report` always uses saved evidence.
+
+Each crawl gets a fresh `graphRunId` recorded in the snapshot alongside `graphEnvironment` and `graphStatus` (`Disabled`, `Unconfirmed` or `Complete`). A `CrawlRun` stores the origin, environment, UTC capture time and ID. Page, external, keyword and query nodes all carry that ID. A second write of the same crawl ID is rejected. Failed or interrupted imports can leave `Failed`, `Cancelled` or `Loading` runs. Read only `Complete` runs. There is no automatic purge or migration. Plan storage for each retained crawl and review old or interrupted IDs before archiving. Legacy unscoped nodes and other applications' projections are left alone.
+
+`gsc` selects the latest local snapshot across hosts in the selected runs directory. Check the property and directory first. A conflicting environment label stops the import. A successful local refresh replaces search metrics and `RANKS` relationships in one transaction only on the corresponding complete graph. Older snapshots without an ID and captures made with storage off stay local. Concurrent imports should be avoided. The local snapshot remains authoritative if graph synchronization fails.
+
+Raw PageRank counts each internal source and destination pair once. Weighted PageRank uses the strongest followed placement, folds redirects and canonicals and requires indexable endpoints. Each `LINKS` relationship retains the placement, follow state, count and weight. GDS uses temporary projections unique to this run and operation. Empty projections or unavailable GDS leave local PageRank in place. Check `RawSource` and `IndexableSource` before comparing scores across runs.
+
+Weighted GDS Louvain uses followed main-content links between eligible HTML pages, combining both directions after taking the maximum weight per direction. With no eligible indexable pages it can describe a noindex preview without changing indexability. `Communities` on the run and `gdsEditorialLouvainStatus` in the snapshot indicate `Indexable`, `Preview`, `NoEdges` or `Unavailable`. Successful assignments are on `Page.Community` and in `gdsEditorialLouvain` by URL. Community IDs are local to one run.
 
 ### Example queries
 
-Pages and the keywords they target:
+Find a completed run for the intended site and environment.
 
 ```cypher
-MATCH (p:Page)-[t:TARGETS]->(k:Keyword)
+MATCH (r:CrawlRun {Site: 'https://example.com', Environment: 'production', Status: 'Complete'})
+RETURN r.RunId, r.CrawledAt, r.RawSource, r.IndexableSource, r.Communities
+ORDER BY r.CrawledAt DESC LIMIT 10
+```
+
+Bind `$runId` to one of those IDs. Inspect captured pages, scores and communities.
+
+```cypher
+MATCH (r:CrawlRun {RunId: $runId, Status: 'Complete'})
+MATCH (p:Page {RunId: r.RunId, Captured: true})
+RETURN p.Url, p.Indexable, p.PageRank, p.IndexablePageRank, p.Community
+ORDER BY p.IndexablePageRank DESC LIMIT 50
+```
+
+Review the strongest keyword matches.
+
+```cypher
+MATCH (r:CrawlRun {RunId: $runId, Status: 'Complete'})
+MATCH (p:Page {RunId: r.RunId})-[t:TARGETS]->(k:Keyword {RunId: r.RunId})
 RETURN p.Url, k.Keyword, t.Score, t.TitleHits, t.H1Hits, t.BodyCount
-ORDER BY t.Score DESC
-LIMIT 50
+ORDER BY t.Score DESC LIMIT 50
 ```
 
-Indexable PageRank:
+Inspect imported Search Console queries.
 
 ```cypher
-MATCH (p:Page)
-WHERE p.Indexable = true
-RETURN p.Url, p.PageRank, p.IndexablePageRank, p.ClickDepth
-ORDER BY p.IndexablePageRank DESC
-```
-
-Queries Google is showing, from a `gsc` import:
-
-```cypher
-MATCH (q:Query)-[r:RANKS]->(p:Page)
+MATCH (run:CrawlRun {RunId: $runId, Status: 'Complete'})
+MATCH (q:Query {RunId: run.RunId})-[r:RANKS]->(p:Page {RunId: run.RunId})
 RETURN q.Text, p.Url, r.Impressions, r.Position
-ORDER BY r.Impressions DESC
-LIMIT 50
+ORDER BY r.Impressions DESC LIMIT 50
 ```
-
-GDS still writes `PageRank` on `Page` nodes, `IndexablePageRank` from the indexable weighted projection, and `Community` from Louvain when that procedure is available. The Excel scores are what the report uses; if GDS succeeds they are read back onto the snapshot before the workbook is written.
 
 ## Tests
 
 ```bash
 dotnet test PageRank-Crawler.Tests
 ```
+
+`Neo4jIntegrationTests` requires a fresh empty disposable Neo4j 4.4 + GDS 2.x instance. Set `PAGERANK_DISPOSABLE_BOLT` to its loopback Bolt URI on a separate port and `PAGERANK_DISPOSABLE_PASSWORD` to its temporary neo4j password. The test writes synthetic data and skips without the URI. Discard the instance after the test.
 
 The end-to-end test crawls a local fixture site that includes a redirect chain, a canonical, a `noindex` page, a robots.txt block, a sitemap orphan, and a link that exists only after JavaScript runs.
 
@@ -377,7 +396,7 @@ Phase 4 adds 18 visibility checks. The [visibility guide](docs/phase-4.md) cover
 
 **Crawl Evidence** reports capture limits per URL. **Content** groups template findings with counts and example URLs. **Raw vs Rendered** preserves the changed fields. The original 389 definitions in **Field Reference** cover revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.
 
-The original snapshot paths use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The normalized crawl graph still has one edge per destination. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.
+The original snapshot paths use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The snapshot aggregates one edge per source and destination. Mixed regions or follow states are preserved under `placements` on that edge. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.
 
 * DOM collections keep up to 256 observations per representation and most sample strings keep up to 1,024 UTF-16 code units. Full graph edges follow the crawler's existing extraction limits. Rendered anchor offsets and lengths count UTF-8 bytes in the concatenation of visible DOM text nodes in tree order. That stream inserts no separators. Sentence offsets use UTF-16 in the whitespace-collapsed visible-text representation. Text samples retain the first 2,048 code units. Sentences, terms and example URL lists are bounded. Raw-only pages have no layout measurements.
 * Raw HTTP observations keep selected headers and actual per-hop status. Body hashes require a complete representation within the 8,000,000-byte capture limit. Parsing reads up to 2,000,000 decoded characters. Encoded, decoded, declared and browser transfer sizes are different quantities. A local source may supply bytes without Content-Length. TLS details from the raw connection belong to its initiating request. Reused connections can lack handshake metadata. Stapled OCSP bytes are unavailable from the configured clients.
