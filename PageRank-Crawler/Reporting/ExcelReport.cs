@@ -17,6 +17,16 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         AddSummary(package, snapshot);
+        if (snapshot.Visibility is { } visibility)
+        {
+            var counts = visibility.Findings.ToLookup(f => f.Check);
+            Add(package, "Visibility Checks", Visibility.VisibilityReport.Catalog.Select(c => new
+            {
+                c.Id, c.Name, c.Surface, c.Baseline, c.PriorEvidence,
+                Results = counts[c.Id].Count(), c.Citation, c.Limit
+            }));
+            Add(package, "Visibility Findings", visibility.Findings.Take(50000));
+        }
         if (snapshot.OptionalImports is { } imports)
         {
             Add(package, "Phase 3 Fields", Imports.ImportReport.Fields(imports));

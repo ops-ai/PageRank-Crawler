@@ -33,13 +33,15 @@ public static class GscCommand
             .ToList();
 
         var import = csvDirectory == null
-            ? await new SearchConsoleImporter(config.Gsc, logger).ImportAsync(candidates, cancellationToken).ConfigureAwait(false)
+            ? await new SearchConsoleImporter(config.Gsc, logger).ImportAsync(candidates, cancellationToken, snapshot.Visibility != null).ConfigureAwait(false)
             : SearchConsoleCsvReader.Read(csvDirectory);
         snapshot.Gsc = GscInsights.KeepCrawledHosts(import, normalizer);
         foreach (var host in snapshot.Gsc.OtherHosts)
             logger.LogInformation("Left out {Urls} URLs on {Host} ({Clicks:0} clicks): the crawl did not cover that host", host.Urls, host.Host, host.Clicks);
         logger.LogInformation("Joining {Pages} page rows and {Queries} query rows from {Source}", import.Pages.Count, import.Queries.Count, import.Source);
         GscInsights.Apply(snapshot, import, config.Gsc, normalizer, keywords);
+
+        Visibility.VisibilityAnalysis.ApplyGsc(snapshot, import);
 
         using (var handler = new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.All })
         using (var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, config.Crawl.NavigationTimeoutMs)) })

@@ -238,7 +238,12 @@ public class MappingEvidenceTests
             GZipEnabled = false, HttpClientFactory = new FixtureClientFactory(handler), ApplicationName = "crawler-fixture"
         });
         var importer = new SearchConsoleImporter(new GscConfig { SiteUrl = "https://example.com/" }, NullLogger.Instance);
-        var import = await importer.ImportFromServiceAsync(service, ["https://example.com/"], default);
+        var import = await importer.ImportFromServiceAsync(service, ["https://example.com/"], default, includeVisibility:true);
+        Assert.Equal(2,import.VisibilitySlices.Count);
+        var periods=import.VisibilitySlices.OrderBy(r=>r.Start).ToArray();
+        Assert.Equal(periods[0].End.AddDays(1),periods[1].Start);
+        Assert.Equal(periods[0].End.DayNumber-periods[0].Start.DayNumber,periods[1].End.DayNumber-periods[1].Start.DayNumber);
+        Assert.All(periods,r=>{Assert.Equal("usa",r.Country);Assert.Equal("MOBILE",r.Device);Assert.Equal("wash",r.Query);Assert.Equal("https://example.com/",r.Page);});
         var check = Assert.Single(import.Inspections);
         Assert.Equal("MOBILE", check.CrawledAs);
         Assert.Equal("SUCCESSFUL", check.PageFetchState);

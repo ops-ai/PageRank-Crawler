@@ -72,6 +72,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
     {
         return new SnapshotPage
         {
+            VisibilityRenders=source.VisibilityRenders.ToList(),
             Study = source.Study.ToList(),
             RobotsDecision = source.RobotsDecision,
             Navigation = source.Navigation,

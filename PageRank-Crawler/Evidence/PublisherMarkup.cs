@@ -21,7 +21,7 @@ internal static class PublisherMarkup
             applicationCategory applicationSubCategory operatingSystem softwareVersion fileSize countriesSupported availableOnDevice featureList
             screenshot image genre ratingValue ratingCount reviewCount reviewBody releaseNotes downloadUrl installUrl publisher target urlTemplate
             inAppPurchase value currency shippingDestination applicableCountry returnFees shippingRate freeShippingThreshold monetaryAmount eligibleRegion
-            offers vendor seller applicationSuite isAccessibleForFree potentialAction mainEntityOfPage width height keywords
+            itemReviewed offers vendor seller applicationSuite isAccessibleForFree potentialAction mainEntityOfPage width height keywords
             """
         ).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries),
         StringComparer.OrdinalIgnoreCase
@@ -198,9 +198,25 @@ internal static class PublisherMarkup
                 var r = EvidenceRecord.At("schema." + type, id, source + " " + path);
                 r.Put("type", type);
                 r.Put("path", path);
+                if (id == path && ident.ValueKind != JsonValueKind.Undefined)
+                    r.Put("unresolvedId", true);
                 r.Put("parent", parent);
                 r.Put("parentType", parentType);
                 r.Put("relation", relation);
+                if (item.TryGetProperty("address", out var address))
+                {
+                    // Record multiplicity before child sampling can drop a branch address.
+                    if (address.ValueKind == JsonValueKind.Array && address.GetArrayLength() > 1)
+                        r.Put("multipleAddresses", true);
+                    else if (
+                        address.ValueKind == JsonValueKind.String
+                        && (
+                            item.TryGetProperty("openingHoursSpecification", out _)
+                            || item.TryGetProperty("specialOpeningHoursSpecification", out _)
+                        )
+                    )
+                        r.Put("address", address.GetString());
+                }
                 foreach (var prop in item.EnumerateObject().Take(96))
                 {
                     var key = Term(prop.Name);

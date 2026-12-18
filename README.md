@@ -200,6 +200,8 @@ The end-to-end test crawls a local fixture site that includes a redirect chain, 
 
 Phase 3 adds 11 optional import mappings for CrUX, RDAP and owner merchant data. The [import guide](docs/phase-3.md) includes file formats, join rules and report examples.
 
+Phase 4 adds 18 visibility checks. The [visibility guide](docs/phase-4.md) covers owner evidence, browser comparisons, Search Console joins and interpretation.
+
 Phase 2 adds a 591-field evidence index and samples to the crawl workbook. See the [phase 2 capture guide](docs/phase-2.md) for the baseline audit, opt-in collectors, units and history requirements.
 
 Run the existing crawl command to produce the **Mapping Index**, **Crawl Evidence** and **Template Findings** sheets. The index covers the 389 phase 1 fields in revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.

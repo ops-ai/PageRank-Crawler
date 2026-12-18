@@ -16,10 +16,12 @@ public static class CrawlCommand
         var runDirectory = Path.Combine(RunsRoot(config), start.Host, DateTimeOffset.Now.ToString("yyyyMMdd-HHmmss"));
         Directory.CreateDirectory(runDirectory);
 
+        config.Crawl.Visibility = Visibility.VisibilityInputs.Load(config.Crawl.VisibilityFile, new(start,  config.Crawl.IgnoredQueryParameters, config.Crawl.HostAliases));
         var keywords = LoadKeywords(config, logger);
         var crawl = await new CrawlRunner(config.Crawl, logger).RunAsync(start, runDirectory, cancellationToken).ConfigureAwait(false);
         var snapshot = new CrawlAnalyzer(config.Crawl).Analyze(crawl, keywords);
 
+        Visibility.VisibilityAnalysis.Apply(snapshot, config.Crawl.Visibility);
         Imports.OptionalImports.Apply(snapshot, config.Crawl.Imports);
 
         var paths = RunSnapshotStore

@@ -36,6 +36,7 @@ public sealed class GscInspection
 
 public sealed class GscImport
 {
+    public List<Visibility.SearchSlice> VisibilitySlices { get; set; } = [];
     public List<SearchBreakdown> Breakdowns { get; set; } = [];
 
     public List<GscPageMetric> Pages { get; set; } = [];
@@ -102,6 +103,10 @@ public static class GscInsights
         import.Pages.RemoveAll(page => !normalizer.IsInternal(page.Url));
         import.Queries.RemoveAll(query => query.Page.Length > 0 && !normalizer.IsInternal(query.Page));
         import.Breakdowns.RemoveAll(row => row.Page is { Length: > 0 } url && !normalizer.IsInternal(url));
+        import.VisibilitySlices = import.VisibilitySlices
+            .Where(slice => normalizer.IsInternal(slice.Page))
+            .Select(slice => slice with { Page = normalizer.Normalize(slice.Page) ?? slice.Page })
+            .ToList();
         summary.PageRows = import.Pages.Count;
         summary.QueryRows = import.Queries.Count;
         return summary;

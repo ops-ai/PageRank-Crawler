@@ -30,6 +30,8 @@ public sealed class CrawlConfig
 
     public bool CaptureAssetMetadata { get; set; }
     public Imports.ImportFiles Imports { get; set; } = new();
+    public string? VisibilityFile { get; set; }
+    internal Visibility.VisibilityInputs Visibility { get; set; } = new();
     public string? OwnerLocationFile { get; set; }
     public bool RevalidateWithValidators { get; set; }
     public bool CaptureNetworkIdentity { get; set; }
