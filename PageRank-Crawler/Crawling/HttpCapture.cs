@@ -30,9 +30,27 @@ internal static class HttpCapture
 
     private static readonly HashSet<string> HeaderNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "User-Agent", "Accept", "Accept-Encoding", "If-Modified-Since", "If-None-Match", "Content-Type", "Content-Encoding", "Content-Length", "Content-Range", "Content-Language",
-        "Location", "Cache-Control", "ETag", "Last-Modified", "Refresh", "X-Robots-Tag",
-        "Strict-Transport-Security", "X-Frame-Options", "Content-Security-Policy", "Link"
+        "User-Agent",
+        "Accept",
+        "Accept-Encoding",
+        "If-Modified-Since",
+        "If-None-Match",
+        "Content-Type",
+        "Content-Encoding",
+        "Content-Length",
+        "Content-Range",
+        "Content-Disposition",
+        "Content-Language",
+        "Location",
+        "Cache-Control",
+        "ETag",
+        "Last-Modified",
+        "Refresh",
+        "X-Robots-Tag",
+        "Strict-Transport-Security",
+        "X-Frame-Options",
+        "Content-Security-Policy",
+        "Link",
     };
 
     internal static string? FrameAncestors(string? policy) => policy?.Split(';').Select(p => p.Trim())

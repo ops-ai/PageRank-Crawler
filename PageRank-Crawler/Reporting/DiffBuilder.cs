@@ -84,6 +84,28 @@ public static class DiffBuilder
                         AddChange(result, page.Url, key, a.ToString(System.Globalization.CultureInfo.InvariantCulture),
                             b.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
+            if (older.PhaseTwoVersion != null && older.PhaseTwoVersion == newer.PhaseTwoVersion)
+            {
+                var profile = previous
+                    .Study.FirstOrDefault(r => r.Kind == "fingerprint")
+                    ?.Values.GetValueOrDefault("comparison");
+                if (
+                    profile != null
+                    && profile
+                        == page.Study.FirstOrDefault(r => r.Kind == "fingerprint")
+                            ?.Values.GetValueOrDefault("comparison")
+                )
+                {
+                    var oldHistory = previous.Study.FirstOrDefault(r => r.Kind == "pageHistory");
+                    var newHistory = page.Study.FirstOrDefault(r => r.Kind == "pageHistory");
+                    foreach (var key in new[] { "bodyHash", "internalLinks", "externalLinks" })
+                        if (
+                            oldHistory?.Values.TryGetValue(key, out var a) == true
+                            && newHistory?.Values.TryGetValue(key, out var b) == true
+                        )
+                            AddChange(result, page.Url, "phase2." + key, a, b);
+                }
+            }
             var delta = page.IndexablePageRank - previous.IndexablePageRank;
             if (Math.Abs(delta) > 0.000001)
             {

@@ -198,6 +198,8 @@ The end-to-end test crawls a local fixture site that includes a redirect chain, 
 
 ## Content Warehouse mapping evidence
 
+Phase 2 adds a 591-field evidence index and samples to the crawl workbook. See the [phase 2 capture guide](docs/phase-2.md) for the baseline audit, opt-in collectors, units and history requirements.
+
 Run the existing crawl command to produce the **Mapping Index**, **Crawl Evidence** and **Template Findings** sheets. The index covers the 389 phase 1 fields in revision 2 of EWC-126. The checked-in [field audit](docs/phase-1-mappings.tsv) records coverage on develop at d684169, the local measurement, snapshot members, subject, units, component and fixture expectation. The source-key set is pinned by SHA-256 in the tests. The runtime records the catalog version and limits in each new snapshot. These are publisher observations and local SEO diagnostics. No Google ranking weights are available from these declarations.
 
 In the index, member names use C# casing. Snapshot JSON uses camel case. A list member applies to each row in that collection. A vertical bar lists supporting members, which may need joining by URL. Raw and rendered evidence are stored separately. For example, for AnchorsAnchor.fragment filter a source page's sampled anchors, read the fragment from href, and use literal to see what the publisher wrote. The normalized crawl graph still has one edge per destination. The workbook presents page and template summaries. The snapshot retains the bounded occurrence evidence.

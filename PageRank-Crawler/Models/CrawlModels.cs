@@ -32,6 +32,8 @@ public sealed class SnapshotLink
 
 public sealed class PageSnapshot
 {
+    public List<Evidence.EvidenceRecord> Study { get; set; } = [];
+
     public RobotsDecision? RobotsDecision { get; set; }
     public DeviceNavigation? Navigation { get; set; }
     public HttpObservation? Http { get; set; }
@@ -258,6 +260,8 @@ public sealed class GscSummary
 
 public sealed class SnapshotPage
 {
+    public List<Evidence.EvidenceRecord> Study { get; set; } = [];
+
     public PageDiagnostics? Diagnostics { get; set; }
 
     public RobotsDecision? RobotsDecision { get; set; }
@@ -376,6 +380,10 @@ public sealed class SnapshotPage
 
 public sealed class RunSnapshot
 {
+    public string? PhaseTwoVersion { get; set; }
+    public Evidence.PhaseTwoOptions? PhaseTwoOptions { get; set; }
+    public List<Evidence.EvidenceRecord> Study { get; set; } = [];
+
     public string? EvidenceVersion { get; set; }
     public CrawlLimits? Limits { get; set; }
     public List<SearchBreakdown> SearchBreakdowns { get; set; } = [];

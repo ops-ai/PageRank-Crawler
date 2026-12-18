@@ -17,6 +17,17 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         AddSummary(package, snapshot);
+        if (snapshot.PhaseTwoVersion != null)
+        {
+            Add(package, "Phase 2 Fields", Evidence.PhaseTwoReport.Fields(snapshot));
+            Add(package, "Phase 2 Samples", Evidence.PhaseTwoReport.Samples(snapshot));
+            var fields = package.Workbook.Worksheets["Phase 2 Fields"];
+            fields.View.FreezePanes(2, 2);
+            fields.Column(6).Width = 70;
+            fields.Column(6).Style.WrapText = true;
+            fields.Column(7).Width = 55;
+            fields.Column(7).Style.WrapText = true;
+        }
         if (snapshot.EvidenceVersion != null)
         {
             Add(package, "Mapping Index", MappingCatalog.Rows);

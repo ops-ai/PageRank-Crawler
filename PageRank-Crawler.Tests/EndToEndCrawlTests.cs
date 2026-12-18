@@ -21,7 +21,14 @@ public class EndToEndCrawlTests
             NavigationTimeoutMs = 15000,
             TakeScreenshots = false,
             CompareDesktopNavigation = true,
-            CrawlTrapThreshold = 25
+            CaptureNodeCreationStacks = true,
+            CaptureAssetMetadata = true,
+            CaptureRuntimeMessages = true,
+            UserAgent = CrawlConfig.DefaultUserAgent.Replace(
+                "Chrome/131.0.6778.139",
+                "Chrome/1.0.0.123"
+            ),
+            CrawlTrapThreshold = 25,
         };
         var runner = new CrawlRunner(configuration, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
@@ -31,7 +38,59 @@ public class EndToEndCrawlTests
         var root = snapshot.Pages.Single(p => p.Url == site.BaseUri.AbsoluteUri);
         Assert.NotNull(root.Document?.Rendered);
         Assert.NotNull(root.Document?.Raw);
-        Assert.True(root.Document.Rendered.Anchors.Any(a => a.TextByteOffset.HasValue && a.TextByteLength > 0));
+        var phaseTwo = root.Document.Rendered.Study;
+        var actualEngine = Assert
+            .Single(phaseTwo,r => r.Kind == "render" && r.Values.ContainsKey("engine"))
+            .Values["engine"];
+        Assert.Contains("Chrome/", actualEngine);
+        Assert.DoesNotContain("1.0.0.123", actualEngine);
+        Assert.Contains(
+            root.Study,
+            r => r.Kind == "browser" && r.Values.GetValueOrDefault("engine") == actualEngine
+        );
+        Assert.Contains(
+            phaseTwo,
+            r =>
+                r.Kind == "viewport"
+                && r.Values.GetValueOrDefault("maxOverlayFraction") == "1"
+                && r.Values.ContainsKey("overlayCapped")
+        );
+        Assert.Contains(phaseTwo, r => r.Kind == "style" && r.Values.ContainsKey("fontSize"));
+        Assert.Contains(phaseTwo, r => r.Kind == "color" && r.Values.ContainsKey("alpha"));
+        Assert.Contains(phaseTwo, r => r.Kind == "timing" && r.Values.ContainsKey("nodeIds"));
+        Assert.Contains(phaseTwo, r => r.Kind == "image" && r.Values.ContainsKey("dHash"));
+        Assert.Contains(
+            root.Study,
+            r => r.Kind == "alternate" && r.Source == "sitemap" && r.Values["language"] == "en-US"
+        );
+        var scriptPage = snapshot.Pages.Single(p => p.Url.EndsWith("/js-page"));
+        Assert.Contains(
+            scriptPage.Document!.Rendered!.Study,
+            r =>
+                r.Kind == "node"
+                && r.Values.GetValueOrDefault("creationScript")?.EndsWith("/js-page") == true
+        );
+        Assert.Contains(
+            scriptPage.Document.Rendered.Study,
+            r => r.Kind == "console" && r.Values.GetValueOrDefault("message") == "fixture console"
+        );
+        Assert.Contains(
+            scriptPage.Study,
+            r =>
+                r.Kind == "offer"
+                && r.Values.GetValueOrDefault("title") == "Rendered pass"
+                && r.Source.StartsWith("rendered JSON-LD")
+        );
+        Assert.DoesNotContain(scriptPage.Document.Raw!.Study, r => r.Kind == "schema.Product");
+        Assert.Contains(
+            root.Study,
+            r => r.Kind == "desktopViewport" && r.Values.ContainsKey("maxOverlayFraction")
+        );
+        Assert.True(
+            root.Document.Rendered.Anchors.Any(a =>
+                a.TextByteOffset.HasValue && a.TextByteLength > 0
+            )
+        );
         Assert.Contains(root.Diagnostics!.Fragments, f => f.Start == "fixture" && f.Matches > 0);
         Assert.Contains(root.Document.Rendered.ImageOccurrences, i => i.Alt == "Fixture sign" && i.Visible == true);
         Assert.Contains(root.Diagnostics.ImageDirectives, d => d.Name == "noindex" && d.SubjectUrl!.EndsWith("/sign.svg"));
@@ -148,6 +207,7 @@ public class EndToEndCrawlTests
                     case "/sitemap.xml":
                         Text(response, $"""
                             <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                              <url><loc>{BaseUri}</loc><x:link xmlns:x="http://www.w3.org/1999/xhtml" rel="alternate" hreflang="en-US" href="{BaseUri}target"/></url>
                               <url><loc>{BaseUri}target</loc></url>
                               <url><loc>{BaseUri}orphan</loc></url>
                             </urlset>
@@ -162,7 +222,11 @@ public class EndToEndCrawlTests
                         return;
                     case "/sign.svg":
                         response.Headers["X-Robots-Tag"] = "googlebot-image: noindex";
-                        Text(response, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'></svg>", "image/svg+xml");
+                        Text(
+                            response,
+                            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>",
+                            "image/svg+xml"
+                        );
                         return;
                     case "/other-old":
                         if (context.Request.UserAgent?.Contains("Mobile") == true) Redirect(response, $"{BaseUri}target");
@@ -196,7 +260,13 @@ public class EndToEndCrawlTests
                             <html><head><title>JS page</title></head><body>
                             <h1>JS page</h1>
                             <a href="/about">About</a>
-                            <script>document.body.insertAdjacentHTML('beforeend','<a href="/js-only">Rendered</a>');</script>
+                            <script>
+                              document.body.insertAdjacentHTML('beforeend','<a href="/js-only">Rendered</a>');
+                              const marker=document.createElement('p'); marker.textContent='Created by this script'; document.body.append(marker);
+                              console.log('fixture console');
+                              const ld=document.createElement('script');ld.type='application/ld+json';
+                              ld.textContent=JSON.stringify({'@type':'Product',name:'Rendered pass'});document.head.append(ld);
+                            </script>
                             </body></html>
                             """);
                         return;
@@ -220,23 +290,30 @@ public class EndToEndCrawlTests
                         Html(response, Page("Store", "Store", "<p>This store page is only served at the address that ends in a slash, and the other form redirects to it.</p>"));
                         return;
                     default:
-                        Html(response, Page("Home", "Home", """
-                            <p>Welcome.</p>
-                            <div role="navigation">Fixture landmark</div><iframe src="/frame-one"></iframe>
-                            <img width="10" height="10" src="/sign.svg" alt="Fixture sign">
-                            <a href="/other-old">Other redirect</a><a href="/target#:~:text=fixture">Fixture fragment</a>
-                            <nav>
-                              <a href="/old">Old</a>
-                              <a href="/canonical-page">Canonical</a>
-                              <a href="/noindex">Hidden</a>
-                              <a href="/secret">Secret</a>
-                              <a href="/js-page">JS</a>
-                              <a href="/dup-a">Dup A</a>
-                              <a href="/dup-b">Dup B</a>
-                              <a href="/about">About</a>
-                              <a href="/store">Store</a>
-                            </nav>
-                            """));
+                        Html(
+                            response,
+                            Page(
+                                "Home",
+                                "Home",
+                                """
+                                <p>Welcome.</p><div style="position:fixed;inset:0;pointer-events:none"></div>
+                                <div role="navigation">Fixture landmark</div><iframe src="/frame-one"></iframe>
+                                <img width="10" height="10" src="/sign.svg" alt="Fixture sign">
+                                <a href="/other-old">Other redirect</a><a href="/target#:~:text=fixture">Fixture fragment</a>
+                                <nav>
+                                  <a href="/old">Old</a>
+                                  <a href="/canonical-page">Canonical</a>
+                                  <a href="/noindex">Hidden</a>
+                                  <a href="/secret">Secret</a>
+                                  <a href="/js-page">JS</a>
+                                  <a href="/dup-a">Dup A</a>
+                                  <a href="/dup-b">Dup B</a>
+                                  <a href="/about">About</a>
+                                  <a href="/store">Store</a>
+                                </nav>
+                                """
+                            )
+                        );
                         return;
                 }
             }

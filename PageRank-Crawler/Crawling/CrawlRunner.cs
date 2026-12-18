@@ -36,8 +36,38 @@ public sealed class CrawlRunner
         };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, _config.NavigationTimeoutMs)) };
 
-        var robots = await RobotsPolicy.LoadAsync(http, start, _config.UserAgent, _logger, cancellationToken).ConfigureAwait(false);
-        var sitemap = await SitemapReader.ReadAsync(http, robots.Sitemaps, normalizer, _config.MaxSitemapUrls, _config.UserAgent, _logger, cancellationToken).ConfigureAwait(false);
+        var robots = await RobotsPolicy
+            .LoadAsync(http, start, _config.UserAgent, _logger, cancellationToken)
+            .ConfigureAwait(false);
+        var alternateRows = new Dictionary<string, List<Evidence.EvidenceRecord>>(
+            StringComparer.Ordinal
+        );
+        var sitemap = await SitemapReader
+            .ReadAsync(
+                http,
+                robots.Sitemaps,
+                normalizer,
+                _config.MaxSitemapUrls,
+                _config.UserAgent,
+                _logger,
+                cancellationToken,
+                (source, lang, target, feed) =>
+                {
+                    if (!alternateRows.TryGetValue(source, out var rows))
+                    {
+                        if (alternateRows.Count >= _config.MaxSitemapUrls)
+                            return;
+                        alternateRows[source] = rows = [];
+                    }
+                    if (rows.Count >= 12)
+                        return;
+                    var row = Evidence.EvidenceRecord.At("sitemapAlternate", source, feed);
+                    row.Put("language", lang);
+                    row.Put("url", target);
+                    rows.Add(row);
+                }
+            )
+            .ConfigureAwait(false);
         var sitemapSet = sitemap.ToHashSet(StringComparer.Ordinal);
 
         var frontier = new Frontier(_config.MaxPages, _config.MaxDepth, _config.MaxPerPattern);
@@ -105,6 +135,9 @@ public sealed class CrawlRunner
             home.InSitemap = sitemapSet.Contains(startUrl);
 
         _logger.LogInformation("Crawl finished with {Pages} pages", saved.Count);
+        foreach (var (source, rows) in alternateRows)
+            if (saved.TryGetValue(source, out var member))
+                member.Study.AddRange(rows);
         if (robots is RobotsPolicy policy)
             foreach (var page in saved.Values)
                 if (Uri.TryCreate(page.Url, UriKind.Absolute, out var target)) page.RobotsDecision = policy.Explain(target);
