@@ -14,18 +14,29 @@ public static class RunSnapshotStore
     public static async Task SaveAsync(RunSnapshot snapshot, string runDirectory, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(runDirectory);
-        var json = JsonSerializer.Serialize(snapshot, JsonOptions);
         var snapshotPath = Path.Combine(runDirectory, "snapshot.json");
-        await File.WriteAllTextAsync(snapshotPath, json, cancellationToken).ConfigureAwait(false);
-
         var hostDirectory = Directory.GetParent(runDirectory)?.FullName ?? runDirectory;
-        await File.WriteAllTextAsync(Path.Combine(hostDirectory, "latest.json"), json, cancellationToken).ConfigureAwait(false);
+        var latest = Path.Combine(hostDirectory, "latest.json");
+        var suffix = "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await using (var stream = File.Create(snapshotPath + suffix))
+                await JsonSerializer.SerializeAsync(stream, snapshot, JsonOptions, cancellationToken).ConfigureAwait(false);
+            File.Copy(snapshotPath + suffix, latest + suffix);
+            File.Move(snapshotPath + suffix, snapshotPath, true);
+            File.Move(latest + suffix, latest, true);
+        }
+        finally
+        {
+            File.Delete(snapshotPath + suffix);
+            File.Delete(latest + suffix);
+        }
     }
 
     public static RunSnapshot Load(string path)
     {
-        var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<RunSnapshot>(json, JsonOptions) ?? throw new InvalidDataException($"Could not read {path}");
+        using var stream = File.OpenRead(path);
+        return JsonSerializer.Deserialize<RunSnapshot>(stream, JsonOptions) ?? throw new InvalidDataException($"Could not read {path}");
     }
 
     public static string? Latest(string runsDirectory, string? host)

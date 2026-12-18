@@ -19,6 +19,8 @@ public sealed class ExtractedLink
 
 public sealed class ExtractedPage
 {
+    public DocumentEvidence? Evidence { get; set; }
+
     public string Title { get; set; } = "";
 
     public string MetaDescription { get; set; } = "";
@@ -86,13 +88,130 @@ public static class PageExtractor
           const imgAlts = Array.from(document.querySelectorAll('img[alt]')).map(img => clean(img.alt)).filter(Boolean);
           let visible = '';
           if (document.body) {
-            const clone = document.body.cloneNode(true);
-            clone.querySelectorAll('script,style,noscript,template').forEach(node => node.remove());
-            visible = clean(clone.innerText || clone.textContent || '');
+            visible = clean(document.body.innerText);
           }
           if (visible.length > 200000) visible = visible.slice(0, 200000);
           const canonicalEl = document.querySelector('link[rel="canonical"]');
+          const limit = 256;
+          let limited = false;
+          const take = (elements) => {
+            if (elements.length > limit) limited = true;
+            return Array.from(elements).slice(0, limit);
+          };
+          const short = value => (value || '').replace(/(\/\/)[^\s/?#<>]*@/g,'$1').slice(0, 1024);
+          const pair = (name, value) => ({name: short(name), value: short(value)});
+          const httpUrl = value => {
+            try {
+              const u = new URL(value, document.baseURI);
+              return ['http:', 'https:'].includes(u.protocol) ? u.href : '';
+            } catch { return ''; }
+          };
+          const metadataNames = new Set(['robots','googlebot','googlebot-image','description','notranslate','refresh','google','og:title','og:image','og:locale','article:published_time','article:modified_time','al:android:package','al:ios:app_store_id','al:ios:bundle_id','al:ios:url','al:web:url','apple-itunes-app']);
+          const metadata = take(Array.from(document.querySelectorAll('meta')).filter(m => metadataNames.has((m.name || m.getAttribute('property') || '').toLowerCase())))
+            .map(m => pair((m.name || m.getAttribute('property')).toLowerCase(),m.content));
+          // UTF-8 offsets in concatenated rendered text nodes, with no inserted separators.
+          const offsets = new Map(), blocks = new Map(), encoder = new TextEncoder();
+          const blockOf = e => e.closest('p,li,td,th,div,main,article,section,nav,footer,header,body');
+          const sampledAnchors = take(document.querySelectorAll('a[href]'));
+          for (const a of sampledAnchors) {
+            const block = blockOf(a);
+            if (block) blocks.set(block, {parts:[], length:0});
+          }
+          const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+          let bytePos = 0;
+          for (let node; (node = walker.nextNode());) {
+            const el = node.parentElement;
+            if (!el || el.closest('script,style,noscript,template') || !el.checkVisibility({visibilityProperty:true})) continue;
+            const length = encoder.encode(node.data).length, a = el.closest('a[href]');
+            const block = blocks.get(blockOf(el));
+            if (a && (offsets.has(a) || offsets.size < limit)) {
+              const span = offsets.get(a) || [bytePos,0,block?.length,block?.length];
+              if (block) span[3] = block.length + node.data.length;
+              span[1] += length; offsets.set(a,span);
+            }
+            if (block) {
+              if (block.length < 200000) block.parts.push(node.data.slice(0,200000-block.length));
+              block.length += node.data.length;
+            }
+            bytePos += length;
+          }
+          for (const block of blocks.values()) block.text = block.parts.join('');
+          const context = (a, left) => {
+            const position = offsets.get(a)?.[left ? 2 : 3], text = blocks.get(blockOf(a))?.text;
+            if (position == null || text == null || position > text.length) return null;
+            return clean(left ? text.slice(Math.max(0,position-120), position) : text.slice(position,position+120));
+          };
+          const anchors = sampledAnchors.filter(a => httpUrl(a.getAttribute('href'))).map(a => ({
+            href: short(a.href), literal: short(a.getAttribute('href')), text: short(clean(a.innerText || a.textContent)),
+            textByteOffset: offsets.get(a)?.[0] ?? null, textByteLength: offsets.get(a)?.[1] ?? null,
+            rel: short(a.rel), region: regionOf(a), fontPx: parseFloat(getComputedStyle(a).fontSize) || null,
+            left: context(a,true), right: context(a,false),
+            imageUrls: Array.from(a.querySelectorAll('img[src]')).slice(0,8).map(i => short(i.currentSrc || i.src))
+          }));
+          const breadcrumbTargets = [];
+          function breadcrumbs(node) {
+            if (!node || typeof node !== 'object') return;
+            if ([node['@type']].flat().some(t => t === 'BreadcrumbList' || t === 'https://schema.org/BreadcrumbList')) {
+              for (const entry of Array.isArray(node.itemListElement) ? node.itemListElement : []) {
+                const item = entry?.item;
+                const value = typeof item === 'string' ? item : item?.['@id'];
+                if (breadcrumbTargets.length >= limit) { limited = true; break; }
+                if (value && httpUrl(value)) breadcrumbTargets.push(short(httpUrl(value)));
+              }
+            }
+            Object.values(node).forEach(breadcrumbs);
+          }
+          for (const el of document.querySelectorAll('script[type="application/ld+json"]')) {
+            try { breadcrumbs(JSON.parse(el.textContent)); } catch {}
+          }
+          const sections = take(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(h => {
+            const region = h.closest('section,article');
+            return {id: short(h.id), level: Number(h.tagName[1]), heading: short(clean(h.innerText)),
+              passage: short(clean((region || h.nextElementSibling)?.innerText)), heightPx: (region || h).getBoundingClientRect().height};
+          });
+          const resources = take(performance.getEntriesByType('resource')).filter(r => httpUrl(r.name)).map(r => {
+            const detailed = new URL(r.name).origin === location.origin || r.responseStart > 0;
+            return {url: short(r.name), kind: r.initiatorType, durationMs:r.duration,
+              transferBytes: detailed ? r.transferSize : null, encodedBodyBytes: detailed ? r.encodedBodySize : null,
+              decodedBodyBytes: detailed ? r.decodedBodySize : null, status: r.responseStatus || null};
+          });
+          const paragraphs = take(document.querySelectorAll('p'));
+          let weightedSize = 0, words = 0;
+          for (const el of paragraphs) {
+            const count = clean(el.innerText).split(' ').filter(Boolean).length;
+            weightedSize += count * parseFloat(getComputedStyle(el).fontSize); words += count;
+          }
+          const roles = new Set(['banner','complementary','contentinfo','form','main','navigation','region','search']);
+          const regions = [];
+          for (const el of document.querySelectorAll('main,header,footer,nav,article,p,[role]')) {
+            const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
+            if (!roles.has(role) && !el.matches('main,header,footer,nav,article,p')) continue;
+            if (regions.length === limit) { limited = true; break; }
+            regions.push(pair(roles.has(role) ? 'role='+role : el.localName, clean(el.innerText)));
+          }
+          const evidence = {
+            namedAnchors: take(document.querySelectorAll("a[name],h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]")).map(e => short(e.id || e.name)),
+            dates: take(document.querySelectorAll('time,[itemprop="datePublished"],[itemprop="dateModified"]'))
+              .map(e => pair(e.getAttribute('itemprop') || 'time', e.dateTime || e.content || clean(e.innerText))),
+            literalLinks: take(document.querySelectorAll('link[rel][href]')).map(e => pair(e.rel,e.getAttribute('href'))),
+            imageOccurrences: take(document.images).map(i => ({url: short(i.currentSrc || i.src),alt:short(i.alt),
+              caption: short(clean(i.closest('figure')?.querySelector('figcaption')?.innerText)),
+              context: short(clean(i.parentElement?.innerText).slice(0,240)),srcset:short(i.srcset),link:short(i.closest('a[href]')?.href),
+              visible: i.checkVisibility({visibilityProperty:true,opacityProperty:true}) && i.getBoundingClientRect().width > 0 && i.getBoundingClientRect().height > 0})),
+            language: document.documentElement.lang || null, charset: document.characterSet, baseUri: short(document.baseURI),
+            direction: getComputedStyle(document.documentElement).direction, isAmp: document.documentElement.matches('[amp],[⚡]'),
+            elementCount: document.getElementsByTagName('*').length, metadata, anchors, sections, resources, breadcrumbTargets,
+            headings: sections.map(s => pair('h'+s.level,s.heading)), meanTokenFontPx: words ? weightedSize/words : null,
+            images: take(document.images).map(i => pair(i.currentSrc || i.src,i.alt)),
+            alternates: take(document.querySelectorAll('link[hreflang][href]')).map(l => pair(l.hreflang,l.href)),
+            languageSpans: take(document.querySelectorAll('[lang]')).map(e => pair(e.lang,clean(e.innerText))),
+            regions,
+            embedded: take(document.querySelectorAll('iframe[src],embed[src],object[data],video[src],source[src]')).map(e => pair(e.localName,httpUrl(e.src || e.data))),
+            descriptionCaptureTruncated: Array.from(document.querySelectorAll("meta[name=description]")).some(m => m.content.length > 1024),
+            sampleLimitReached: limited
+          };
           return JSON.stringify({
+            evidence,
             title: clean(document.title),
             metaDescription: clean(meta('description')),
             metaRobots: clean(meta('robots')),
@@ -120,12 +239,14 @@ public static class PageExtractor
         var document = parser.ParseDocument(html ?? "");
         var page = new ExtractedPage
         {
+            Evidence = DocumentCollector.Extract(document, baseUri),
             Title = Collapse(document.Title),
             MetaDescription = Collapse(MetaContent(document, "description")),
             MetaRobots = Collapse(MetaContent(document, "robots")),
             H1 = Collapse(document.QuerySelector("h1")?.TextContent)
         };
 
+        if (Uri.TryCreate(page.Evidence!.BaseUri, UriKind.Absolute, out var declaredBase)) baseUri = declaredBase;
         var canonical = document.QuerySelectorAll("link")
             .FirstOrDefault(link => (link.GetAttribute("rel") ?? "").Contains("canonical", StringComparison.OrdinalIgnoreCase))?
             .GetAttribute("href");
@@ -309,6 +430,13 @@ public static class PageExtractor
         foreach (var element in document.Body.QuerySelectorAll("script, style, noscript, template").ToArray())
             element.Remove();
 
+        // Static HTML lacks layout. Separate known block boundaries so adjacent headings and paragraphs
+        // do not become one synthetic token in raw-versus-rendered comparisons.
+        foreach (var block in document.Body.QuerySelectorAll("address,article,aside,blockquote,br,div,footer,h1,h2,h3,h4,h5,h6,header,li,main,nav,p,section,table,tr"))
+        {
+            block.Before(document.CreateTextNode(" "));
+            block.After(document.CreateTextNode(" "));
+        }
         var text = Collapse(document.Body.TextContent);
         return text.Length <= 200_000 ? text : text[..200_000];
     }

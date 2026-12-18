@@ -1,4 +1,5 @@
 using System.Net;
+using PageRank_Crawler.Models;
 using Microsoft.Extensions.Logging;
 
 namespace PageRank_Crawler.Crawling;
@@ -21,6 +22,27 @@ public sealed class RobotsPolicy : IRobotsPolicy
     }
 
     public IReadOnlyList<string> Sitemaps { get; }
+
+    private RobotsPolicy? _imagePolicy;
+    private string _loadState = "parsed";
+    private string _agent = "*";
+    internal RobotsDecision? Explain(Uri target)
+    {
+        if (SourceUrl == null || RetrievedAt == null || target.GetLeftPart(UriPartial.Authority) != new Uri(SourceUrl).GetLeftPart(UriPartial.Authority))
+            return null;
+        var rule = Winner(target);
+        return new(SourceUrl, RetrievedAt.Value, _loadState, _agent, rule == null ? null : (rule.Allow ? "Allow: " : "Disallow: ") + rule.Pattern,
+            _loadState == "retrieval failed" ? null : rule?.Allow ?? true);
+    }
+    internal ResourceRule? ImageRule(string url)
+    {
+        if (_imagePolicy == null || SourceUrl == null || !Uri.TryCreate(url, UriKind.Absolute, out var image) ||
+            image.GetLeftPart(UriPartial.Authority) != new Uri(SourceUrl).GetLeftPart(UriPartial.Authority)) return null;
+        return new(url, "Googlebot-Image", _imagePolicy.IsAllowed(image), SourceUrl, RetrievedAt);
+    }
+
+    public string? SourceUrl { get; private set; }
+    public DateTimeOffset? RetrievedAt { get; private set; }
 
     public static RobotsPolicy AllowAll { get; } = new([], []);
 
@@ -67,7 +89,7 @@ public sealed class RobotsPolicy : IRobotsPolicy
         }
 
         var selected = SelectGroup(groups, userAgentToken);
-        return new RobotsPolicy(selected?.Rules ?? [], sitemaps);
+        return new RobotsPolicy(selected?.Rules ?? [], sitemaps) { _agent = selected?.Agents.FirstOrDefault(a => a.Equals(userAgentToken, StringComparison.OrdinalIgnoreCase)) ?? "*" };
     }
 
     public static async Task<IRobotsPolicy> LoadAsync(HttpClient http, Uri site, string userAgent, ILogger logger, CancellationToken cancellationToken)
@@ -79,27 +101,32 @@ public sealed class RobotsPolicy : IRobotsPolicy
             request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
             using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotFound)
-                return AllowAll;
+                return new RobotsPolicy([], []) { SourceUrl = robotsUri.AbsoluteUri, RetrievedAt = DateTimeOffset.UtcNow, _loadState = "HTTP 404" };
 
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("robots.txt returned {Status}; allowing all URLs", (int)response.StatusCode);
-                return AllowAll;
+                return new RobotsPolicy([], []) { SourceUrl = robotsUri.AbsoluteUri, RetrievedAt = DateTimeOffset.UtcNow, _loadState = "retrieval failed" };
             }
 
             var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             var policy = Parse(text);
+            policy._imagePolicy = Parse(text, "Googlebot-Image");
+            policy.SourceUrl = robotsUri.AbsoluteUri;
+            policy.RetrievedAt = DateTimeOffset.UtcNow;
             logger.LogInformation("Loaded robots.txt with {Rules} rules and {Sitemaps} sitemaps", policy._rules.Count, policy.Sitemaps.Count);
             return policy;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Could not read robots.txt; allowing all URLs");
-            return AllowAll;
+            return new RobotsPolicy([], []) { SourceUrl = robotsUri.AbsoluteUri, RetrievedAt = DateTimeOffset.UtcNow, _loadState = "retrieval failed" };
         }
     }
 
-    public bool IsAllowed(Uri uri)
+    public bool IsAllowed(Uri uri) => Winner(uri)?.Allow ?? true;
+
+    private Rule? Winner(Uri uri)
     {
         var path = uri.PathAndQuery;
         Rule? winner = null;
@@ -116,7 +143,7 @@ public sealed class RobotsPolicy : IRobotsPolicy
             }
         }
 
-        return winner == null || winner.Allow;
+        return winner;
     }
 
     private static Group? SelectGroup(IReadOnlyList<Group> groups, string token)

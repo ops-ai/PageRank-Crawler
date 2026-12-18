@@ -75,6 +75,15 @@ public static class DiffBuilder
             AddChange(result, page.Url, "title", previous.Title, page.Title);
             AddChange(result, page.Url, "indexable", previous.IndexableReason, page.IndexableReason);
 
+            if (older.EvidenceVersion != null && older.EvidenceVersion == newer.EvidenceVersion &&
+                previous.Diagnostics is { Representation: not null } oldEvidence && page.Diagnostics is { } newEvidence &&
+                oldEvidence.Representation == newEvidence.Representation)
+            {
+                foreach (var key in new[] { "bodyTokens", "titleTokens", "distinctOutgoingTargets", "outgoingOccurrences" })
+                    if (oldEvidence.Measures.TryGetValue(key, out var a) && newEvidence.Measures.TryGetValue(key, out var b))
+                        AddChange(result, page.Url, key, a.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            b.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             var delta = page.IndexablePageRank - previous.IndexablePageRank;
             if (Math.Abs(delta) > 0.000001)
             {

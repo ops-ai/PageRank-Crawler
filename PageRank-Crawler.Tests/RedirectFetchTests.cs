@@ -63,6 +63,26 @@ public class RedirectFetchTests
         Assert.Equal(0, blocked.StatusCode);
     }
 
+    [Fact]
+    public async Task Optional_revalidation_retains_the_original_body_and_actual_304()
+    {
+        var handler = new ScriptedHandler(request =>
+        {
+            if (request.Headers.IfNoneMatch.Any()) return new HttpResponseMessage(HttpStatusCode.NotModified);
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<h1>Original</h1>", Encoding.UTF8, "text/html") };
+            response.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"v1\"");
+            return response;
+        });
+        using var http = new HttpClient(handler);
+        var fetcher = new PageFetcher(http, new CrawlConfig { RevalidateWithValidators = true }, new UrlNormalizer(new Uri("https://example.com/")), NullLogger.Instance, RobotsPolicy.AllowAll);
+        var raw = await fetcher.FetchRawAsync("https://example.com/", default);
+        var observed = Assert.Single(raw.Transactions);
+        Assert.Equal(200, raw.StatusCode);
+        Assert.Contains("Original", raw.Body);
+        Assert.Equal(304, observed.ConditionalStatus);
+        Assert.True(observed.ConditionalNotModified);
+    }
+
     private static PageFetcher Fetcher(ScriptedHandler handler, IRobotsPolicy policy)
     {
         var http = new HttpClient(handler);

@@ -55,6 +55,7 @@ public static class SearchConsoleCsvReader
         if (days.Count > 0)
         {
             var dates = days.Select(row => row[0]).Order(StringComparer.Ordinal).ToList();
+            import.Breakdowns.AddRange(days.Select(row => new SearchBreakdown("export filter unspecified", "date", row[0], null, Number(row, 1), Number(row, 2))));
             import.StartDate = dates[0];
             import.EndDate = dates[^1];
             import.TotalClicks = days.Sum(row => Number(row, 1));

@@ -32,6 +32,12 @@ public sealed class SnapshotLink
 
 public sealed class PageSnapshot
 {
+    public RobotsDecision? RobotsDecision { get; set; }
+    public DeviceNavigation? Navigation { get; set; }
+    public HttpObservation? Http { get; set; }
+
+    public DocumentCapture? Document { get; set; }
+
     public string Url { get; set; } = "";
 
     public string FinalUrl { get; set; } = "";
@@ -227,6 +233,8 @@ public sealed class GscHostTotal
 
 public sealed class GscSummary
 {
+    public bool? PropertyTotalsObserved { get; set; }
+
     public string Source { get; set; } = "";
 
     public string StartDate { get; set; } = "";
@@ -250,6 +258,14 @@ public sealed class GscSummary
 
 public sealed class SnapshotPage
 {
+    public PageDiagnostics? Diagnostics { get; set; }
+
+    public RobotsDecision? RobotsDecision { get; set; }
+    public DeviceNavigation? Navigation { get; set; }
+    public HttpObservation? Http { get; set; }
+
+    public DocumentCapture? Document { get; set; }
+
     public string Url { get; set; } = "";
 
     public string FinalUrl { get; set; } = "";
@@ -344,6 +360,12 @@ public sealed class SnapshotPage
 
     public string GoogleCanonical { get; set; } = "";
 
+    public DateTimeOffset? InspectedAt { get; set; }
+    public string? GoogleCrawledAs { get; set; }
+    public string? GooglePageFetchState { get; set; }
+    public bool? HasSearchPerformanceRow { get; set; }
+    public string? LastObservedImpressionDate { get; set; }
+
     public string LastCrawlTime { get; set; } = "";
 
     public string SimHash { get; set; } = "";
@@ -354,6 +376,13 @@ public sealed class SnapshotPage
 
 public sealed class RunSnapshot
 {
+    public string? EvidenceVersion { get; set; }
+    public CrawlLimits? Limits { get; set; }
+    public List<SearchBreakdown> SearchBreakdowns { get; set; } = [];
+    public List<ImageReference> ImageReferences { get; set; } = [];
+    public List<QueryCoverage> QueryCoverage { get; set; } = [];
+    public List<TitleMatchSummary> TitleMatch { get; set; } = [];
+
     public string Host { get; set; } = "";
 
     public string StartUrl { get; set; } = "";

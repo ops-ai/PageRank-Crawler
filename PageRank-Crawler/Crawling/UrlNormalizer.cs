@@ -41,6 +41,8 @@ public sealed class UrlNormalizer
             Scheme = uri.Scheme.ToLowerInvariant(),
             Host = uri.Host.ToLowerInvariant(),
             Port = uri.IsDefaultPort ? -1 : uri.Port,
+            UserName = "",
+            Password = "",
             Fragment = ""
         };
 

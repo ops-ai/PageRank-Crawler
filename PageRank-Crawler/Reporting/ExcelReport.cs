@@ -17,6 +17,31 @@ public static class ExcelReport
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
 
         AddSummary(package, snapshot);
+        if (snapshot.EvidenceVersion != null)
+        {
+            Add(package, "Mapping Index", MappingCatalog.Rows);
+            var index = package.Workbook.Worksheets["Mapping Index"];
+            index.View.FreezePanes(2, 2);
+            var widths = new double[] { 60, 13, 44, 58, 65, 50, 32, 25, 32 };
+            for (var column = 0; column < widths.Length; column++)
+            {
+                index.Column(column + 1).Width = widths[column];
+                index.Column(column + 1).Style.WrapText = true;
+            }
+            Add(package, "Crawl Evidence", snapshot.Pages.Where(p => p.Diagnostics != null).Select(p => new
+            {
+                p.Url, p.Diagnostics!.Template, p.Diagnostics.Representation, p.Diagnostics.RegistrableDomain,
+                FetchStatus = p.Http?.Status, BodyBytes = p.Http?.DecodedBytesRead, BodyTruncated = p.Http?.BodyTruncated,
+                AddedTokens = p.Document?.NewRenderedTokens, SampleLimitReached = SiteDiagnostics.Effective(p.Document)?.SampleLimitReached,
+                Findings = string.Join(", ", p.Diagnostics.Findings)
+            }));
+            Add(package, "Template Findings", snapshot.Pages.Where(p => p.Diagnostics != null)
+                .SelectMany(p => p.Diagnostics!.Findings.Select(f => (p.Url, p.Diagnostics.Template, Finding:f)))
+                .GroupBy(r => (r.Template, r.Finding)).Select(g => new {
+                    g.Key.Template, g.Key.Finding, UrlCount = g.Count(), ExampleUrl = g.First().Url,
+                    SuggestedEdit = g.Key.Finding.Contains("title") ? "Review the page title and its template." : "Review the meta description and its template."
+                }));
+        }
         Add(package, "Issues", snapshot.Issues.Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
         Add(package, "Page Stats", snapshot.Pages.Select(PageStatRow.From));
         Add(package, "Inbound Links", CountLinks(snapshot.Links.Where(link => !link.External), link => link.To, pages));
@@ -39,6 +64,14 @@ public static class ExcelReport
 
         if (snapshot.GscImported)
         {
+            Add(package, "GSC Breakdown Sample", snapshot.SearchBreakdowns.Take(10000));
+            Add(package, "Query Coverage Sample", snapshot.QueryCoverage.Take(10000).Select(q => new
+            {
+                q.Page, q.Query, q.Impressions, q.DistinctQueryTerms, q.TitleFraction, q.DescriptionFraction, q.CombinedFraction,
+                TitleTerms = string.Join(" ", q.MatchedTitleTerms), DescriptionTerms = string.Join(" ", q.MatchedDescriptionTerms),
+                UrlTerms = string.Join(" ", q.MatchedUrlTerms), q.KeywordMatcherTitleMatch
+            }));
+            Add(package, "Title Match", snapshot.TitleMatch);
             Add(package, "GSC Pages", snapshot.Pages.Where(page => page.Impressions > 0 || page.Clicks > 0 || page.CoverageState.Length > 0).Select(GscPageRow.From));
             Add(package, "GSC Queries", snapshot.Queries.Select(query => new GscQuerySheetRow { Query = query.Query, Page = query.Page, Clicks = query.Clicks, Impressions = query.Impressions, Ctr = query.Ctr, Position = query.Position }));
             Add(package, "Opportunities", snapshot.Issues.Where(issue => issue.Code is "high-pagerank-low-impressions" or "striking-distance" or "indexable-not-indexed" or "google-canonical-mismatch" or "query-missing-from-keywords" or "gsc-page-not-crawled").Select(issue => new IssueRow { Code = issue.Code, Url = issue.Url, Detail = issue.Detail, Priority = issue.Priority }));
@@ -117,6 +150,17 @@ public static class ExcelReport
         var crawled = snapshot.Pages.Where(page => !page.GscOnly).ToList();
         var fetched = crawled.Where(page => page.StatusCode > 0).ToList();
         Heading("Crawl");
+        if (snapshot.EvidenceVersion != null)
+        {
+            Line("Evidence catalog", snapshot.EvidenceVersion);
+            Line("Pages with captured documents", crawled.Count(p => p.Document != null));
+            Line("Pages with a capped document sample", crawled.Count(p => SiteDiagnostics.Effective(p.Document)?.SampleLimitReached == true));
+            if (snapshot.Limits is { } limits)
+                Line("Configured crawl limits", $"{limits.MaxPages} URLs, depth {limits.MaxDepth}, {limits.MaxPerPattern} per URL pattern, {limits.PerDocumentSample} per DOM collection");
+            Note("Mapping Index gives the snapshot path for each field. Missing observations are unavailable.");
+        }
+        if (snapshot.GscImported)
+            Line("Breakdown / query coverage rows (first 10,000 of each in workbook)", $"{snapshot.SearchBreakdowns.Count} / {snapshot.QueryCoverage.Count}");
         Line("Crawled", snapshot.CrawledAt.ToString("yyyy-MM-dd HH:mm"));
         Line("Start URL", snapshot.StartUrl);
         Line("URLs fetched", fetched.Count);
@@ -144,7 +188,7 @@ public static class ExcelReport
                 Line("Source", gsc.Source);
                 if (gsc.StartDate.Length > 0)
                     Line("Period", $"{gsc.StartDate} to {gsc.EndDate}");
-                if (gsc.Impressions > 0)
+                if (gsc.PropertyTotalsObserved == true || gsc.Impressions > 0)
                 {
                     Line("Clicks, whole property", gsc.Clicks);
                     Line("Impressions, whole property", gsc.Impressions);
