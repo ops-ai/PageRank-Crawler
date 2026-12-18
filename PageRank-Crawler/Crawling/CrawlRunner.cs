@@ -84,9 +84,11 @@ public sealed class CrawlRunner
 
         var saved = new ConcurrentDictionary<string, PageSnapshot>(StringComparer.Ordinal);
         var renderSamples = new ConcurrentBag<(string Page, Visibility.VisibilityRender Render)>();
+        using var protectedProfile = access == null ? null : new ProtectedBrowserProfile();
         var browser = await Puppeteer.LaunchAsync(new LaunchOptions
         {
             Headless = true,
+            UserDataDir = protectedProfile?.UserDataDir,
             ExecutablePath = ChromeLocator.Find(),
             Browser = SupportedBrowser.Chrome,
             Args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"],
@@ -101,6 +103,9 @@ public sealed class CrawlRunner
 
         try
         {
+            if (access != null)
+                await ProtectedBrowserProfile.VerifyAsync(browser, start).ConfigureAwait(false);
+
             using var pageHandler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,

@@ -80,14 +80,17 @@ dotnet build PageRank-Crawler -c Release
 (
   set +x
   origin=https://staging.example.com
-  token=$(cloudflared access login "$origin") || exit 1
+  token=$(cloudflared access login --no-verbose "$origin") || exit 1
   test -n "$token" || exit 1
+  PAGERANK_Neo4j__Uri=bolt://127.0.0.1:1 \
   PAGERANK_CF_ACCESS_ORIGIN="$origin" PAGERANK_CF_ACCESS_TOKEN="$token" \
-    dotnet PageRank-Crawler/bin/Release/net11.0/PageRank-Crawler.dll crawl "$origin/" --keywords keywords.txt
+    dotnet PageRank-Crawler/bin/Release/net11.0/PageRank-Crawler.dll crawl "$origin/" --keywords PageRank-Crawler/keywords.txt
 )
 ```
 
-The crawler consumes these variables before launching Chrome. It adds the Access headers only to matching requests, including robots, sitemaps, raw pages and browser assets. Redirect hops are checked individually. A protected-origin 401, 403 or Access login redirect stops publication. Keep reports and screenshots private. Authenticated results describe protected content and cannot establish public Googlebot access.
+This example uses an unreachable local Neo4j port to preserve any existing graph. Expect a connection warning and local scores. Use a dedicated database instead if you need graph persistence.
+
+The crawler consumes these variables before launching Chrome. It adds Access headers only to matching requests, including robots, sitemaps, raw pages and browser assets. Protected crawls block cookies in HTTP and a temporary Chrome profile, which can change cookie-dependent content. Redirect hops are checked individually. A protected-origin 401, 403 or Access login redirect stops publication. Keep reports and screenshots private. Authenticated results describe protected content and cannot establish public Googlebot access.
 
 ### What the crawl records
 
