@@ -191,10 +191,25 @@ internal sealed class Neo4jGraphStore(BoltGraphClient client) : IAsyncDisposable
     public async Task UpdateGscAsync(RunSnapshot snapshot, Neo4jConfig config, CancellationToken token)
     {
         var scope = GraphScope.From(snapshot, config);
+        // Match the workbook's PerformanceValue semantics. Older snapshots can
+        // contain observations without the marker, but cannot prove a zero.
+        static double? Metric(SnapshotPage page, double value) =>
+            page.HasSearchPerformanceRow == true || value != 0 ? value : null;
+        static string? Observed(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
         var pages = snapshot.Pages.Select(page => new
         {
-            page.Url, page.Clicks, page.Impressions, page.Ctr, page.AvgPosition,
-            page.CoverageState, page.IndexVerdict, page.GoogleCanonical, page.LastCrawlTime
+            page.Url, page.HasSearchPerformanceRow, page.LastObservedImpressionDate,
+            Clicks = Metric(page, page.Clicks),
+            Impressions = Metric(page, page.Impressions),
+            Ctr = Metric(page, page.Ctr),
+            AvgPosition = Metric(page, page.AvgPosition),
+            CoverageState = Observed(page.CoverageState),
+            IndexVerdict = Observed(page.IndexVerdict),
+            GoogleCanonical = Observed(page.GoogleCanonical),
+            LastCrawlTime = Observed(page.LastCrawlTime),
+            InspectedAt = page.InspectedAt?.ToString("O"),
+            page.GoogleCrawledAs, page.GooglePageFetchState
         }).ToArray();
         var queries = snapshot.Queries.Where(q => q.Page.Length > 0).ToArray();
         token.ThrowIfCancellationRequested();
@@ -212,7 +227,9 @@ internal sealed class Neo4jGraphStore(BoltGraphClient client) : IAsyncDisposable
             CALL {
                 WITH run
                 MATCH (p:Page {RunId: run.RunId})
-                REMOVE p.Clicks, p.Impressions, p.Ctr, p.AvgPosition, p.CoverageState, p.IndexVerdict, p.GoogleCanonical, p.LastCrawlTime
+                REMOVE p.HasSearchPerformanceRow, p.LastObservedImpressionDate, p.Clicks, p.Impressions, p.Ctr, p.AvgPosition,
+                       p.CoverageState, p.IndexVerdict, p.GoogleCanonical, p.LastCrawlTime,
+                       p.InspectedAt, p.GoogleCrawledAs, p.GooglePageFetchState
             }
             CALL {
                 WITH run
@@ -225,7 +242,7 @@ internal sealed class Neo4jGraphStore(BoltGraphClient client) : IAsyncDisposable
                 UNWIND $queries AS row
                 MERGE (p:Page {RunId: run.RunId, Url: row.Page})
                 MERGE (q:Query {RunId: run.RunId, Text: row.Query})
-                MERGE (q)-[r:RANKS]->(p)
+                CREATE (q)-[r:RANKS]->(p)
                 SET r.Clicks = row.Clicks, r.Impressions = row.Impressions, r.Ctr = row.Ctr, r.Position = row.Position
             }
             """).WithParams(new { scope.RunId, scope.Site, scope.Environment, scope.CrawledAt }).WithParams(new { pages, queries })
