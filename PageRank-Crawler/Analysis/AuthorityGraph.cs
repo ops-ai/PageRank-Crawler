@@ -1,3 +1,4 @@
+using System.Globalization;
 using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 
@@ -101,8 +102,8 @@ internal sealed record AuthorityGraph(Uri Site, bool Preview, List<AuthorityScop
             var values = PageRankMath.Compute(urls, edges.Select(e => (e.From, e.To, weight(e))).ToList(),
                 iterations: 20, damping: 0.85);
             var sum = values.Values.Sum();
-            var ranks = MidRanks(urls.Select(u => -values[u]).ToArray());
-            return urls.Select((url, i) => (url, score: new AuthorityScore(values[url] / sum, ranks[i])))
+            var scores = RankShares(urls.Select(u => values[u] / sum).ToArray());
+            return urls.Select((url, i) => (url, score: scores[i]))
                 .ToDictionary(x => x.url, x => x.score, StringComparer.Ordinal);
         }
 
@@ -120,6 +121,15 @@ internal sealed record AuthorityGraph(Uri Site, bool Preview, List<AuthorityScop
                 links.Count(e => e.EstimatedPlacement));
         }).ToList();
         return new(site, preview, scope, edges, pages, followedRows);
+    }
+
+    internal static AuthorityScore[] RankShares(double[] shares)
+    {
+        // A fixed number of significant digits keeps ties transitive at every graph scale.
+        // Round only model rank keys. Keep original shares and observed metric values intact.
+        var culture = CultureInfo.InvariantCulture;
+        var ranks = MidRanks(shares.Select(share => -double.Parse(share.ToString("G12", culture), culture)).ToArray());
+        return shares.Select((share, i) => new AuthorityScore(share, ranks[i])).ToArray();
     }
 
     internal static double[] MidRanks(double[] values)

@@ -31,7 +31,8 @@ internal static class AuthorityReport
             ("Normalization", "Outgoing weights are relative within each source. A discount can cancel when all outgoing weights change together. Templates shows k over all possible other pages."),
             ("Main", $"Only saved main placements ({graph.Edges.Count(e => e.MainWeight > 0)} pairs). A main region suggests editorial support but cannot prove it."),
             ("Uncertainty", $"{graph.Edges.Count(e => e.EstimatedPlacement)} pairs have missing or repeated winning placements. Older aggregates can combine a followed menu with a nofollow main link. Check Links."),
-            ("Scores", "Local PageRank, 20 iterations, damping 0.85, uniform restart and dangling redistribution. Share divides by the model total. Rank 1 leads, exact ties use average rank."),
+            ("Scores", "Local PageRank, 20 iterations, damping 0.85, uniform restart and dangling redistribution. Share divides by the model total."),
+            ("Model ranks", "Rank 1 leads. Ranking and calibration use shares rounded to 12 significant digits to reduce floating-point noise. Ties use average rank. Reported shares retain full precision."),
             ("Review", "Authority sorts by rank spread across models. Positive rank loss and share loss indicate lower authority after the stated adjustment. Filter Links by To for source pages."),
             ("Calibration", matches.Count == 0 || graph.Preview || count == 0 ? reason :
                 $"{matches.Count(m => m.Page != null)} of {matches.Count} matched. Edits and outcomes must follow {AuthorityCalibration.Cutoff(run):O} UTC (latest crawl start, HTTP end or request start if duration missing). Verify crawl completion."),

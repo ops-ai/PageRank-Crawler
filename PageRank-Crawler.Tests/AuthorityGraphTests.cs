@@ -103,6 +103,19 @@ public sealed class AuthorityGraphTests
     }
 
     [Fact]
+    public void Ranking_preserves_shares_but_ties_numerical_noise_at_different_scales()
+    {
+        double[] shares =
+        [
+            0.026839637832398375, 0.02683963783239838, 0.0268396378325,
+            0.000000026839637832398375, 0.00000002683963783239838, 0.0000000268396378325
+        ];
+        var scores = AuthorityGraph.RankShares(shares);
+        Assert.Equal(shares, scores.Select(s => s.Share));
+        Assert.Equal([2.5, 2.5, 1, 5.5, 5.5, 4], scores.Select(s => s.Rank));
+    }
+
+    [Fact]
     public void No_main_edges_leave_a_uniform_tied_distribution_and_no_fake_navigation_fraction()
     {
         var run = Crawl();
