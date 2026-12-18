@@ -72,6 +72,52 @@ public sealed class AuthorityCalibrationTests : IDisposable
     }
 
     [Fact]
+    public void Decimal_position_changes_preserve_constant_and_partial_ties()
+    {
+        var run = Snapshot();
+        foreach (var link in run.Links) link.Region = "main";
+        var graph = AuthorityGraph.Build(run);
+        var matches = AuthorityCalibration.Match(run, graph,
+        [
+            Row("A", 2.2) with { BaselinePosition = 2.3 },
+            Row("a", 1.1) with { BaselinePosition = 1.2 },
+            Row("b", 4.3) with { BaselinePosition = 4.4 }
+        ]);
+        var changes = AuthorityCalibration.Compare(graph, matches).Where(r => r.Metric == "Position improvement").ToArray();
+        Assert.Equal(4, changes.Length);
+        Assert.All(changes, r =>
+        {
+            Assert.Equal(2, r.MetricTies);
+            Assert.Equal("Constant outcome", r.Status);
+            Assert.Null(r.Spearman);
+        });
+        var more = AuthorityCalibration.Match(run, graph, [Row("d", 7)]);
+        var partial = AuthorityCalibration.Compare(graph, [.. matches, .. more]);
+        Assert.All(partial.Where(r => r.Metric == "Position improvement"), r =>
+        {
+            Assert.Equal(2, r.MetricTies);
+            Assert.NotNull(r.Spearman);
+        });
+    }
+
+    [Fact]
+    public void Http_finish_after_midnight_excludes_same_day_outcomes_and_edits()
+    {
+        var run = Snapshot();
+        var graph = AuthorityGraph.Build(run);
+        var request = new HttpObservation { StartedAt = new DateTimeOffset(2026, 6, 1, 23, 59, 59, TimeSpan.Zero) };
+        run.Pages[0].Http = request;
+        var june2 = new DateOnly(2026, 6, 2);
+        var outcome = new AuthorityObservation(SITE + "A", june2, june2, "US", "all", "all", "matched", Impressions: 1);
+        Assert.Equal(june2.AddDays(-1), AuthorityCalibration.Cutoff(run));
+        request.ElapsedMs = 2500;
+        Assert.Equal(june2, AuthorityCalibration.Cutoff(run));
+        Assert.Throws<InvalidDataException>(() => AuthorityCalibration.Match(run, graph, [outcome]));
+        Assert.Throws<InvalidDataException>(() => AuthorityCalibration.Match(run, graph, [Row("A")]));
+        Assert.Single(AuthorityCalibration.Match(run, graph, [Row("A") with { EditDate = june2.AddDays(1) }]));
+    }
+
+    [Fact]
     public void Does_not_pool_queries_devices_markets_cohorts_periods_or_different_edits()
     {
         var run = Snapshot();
@@ -107,6 +153,8 @@ public sealed class AuthorityCalibrationTests : IDisposable
         Reject(row with { EditNote = null });
         Reject(row with { Impressions = 0 });
         Reject(row with { Position = double.PositiveInfinity });
+        Reject(row with { Position = 1_000_000_000 });
+        Reject(row with { BaselinePosition = double.MaxValue });
         Reject(row with { Impressions = long.MaxValue });
         Reject(row with { BaselinePosition = double.PositiveInfinity });
         Reject(row with { VerifiedGooglebotVisits = -1 });
@@ -142,8 +190,8 @@ public sealed class AuthorityCalibrationTests : IDisposable
               {"url":"https://example.test/A","start":"2026-06-08","end":"2026-06-14",
                "market":"US","device":"mobile","query":"beans","cohort":"matched","impressions":0},
               {"url":"https://example.test/a","start":"2026-06-08","end":"2026-06-14",
-               "market":"US","device":"mobile","query":"beans","cohort":"matched","position":3,
-               "baselineStart":"2026-05-25","baselineEnd":"2026-05-31","baselinePosition":8,
+               "market":"US","device":"mobile","query":"beans","cohort":"matched","position":2.2,
+               "baselineStart":"2026-05-25","baselineEnd":"2026-05-31","baselinePosition":2.3,
                "editDate":"2026-06-02","editNote":"Added recipe","indexed":true,"relevance":0.8}
             ]
             """;
@@ -161,7 +209,7 @@ public sealed class AuthorityCalibrationTests : IDisposable
         Assert.Equal("Matched", sheets["Observations"].Cells[2, 2].Text);
         Assert.Equal("0", sheets["Observations"].Cells[2, 9].Text);
         Assert.Null(sheets["Observations"].Cells[3, 9].Value);
-        Assert.Equal("5", sheets["Observations"].Cells[3, 20].Text);
+        Assert.Equal(0.1, sheets["Observations"].Cells[3, 20].Value);
         Assert.Contains("Insufficient", sheets["Calibration"].Cells[2, 21].Text);
         Assert.Equal(3, directory.GetFiles().Length);
     }

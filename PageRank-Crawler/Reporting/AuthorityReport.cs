@@ -34,9 +34,9 @@ internal static class AuthorityReport
             ("Scores", "Local PageRank, 20 iterations, damping 0.85, uniform restart and dangling redistribution. Share divides by the model total. Rank 1 leads, exact ties use average rank."),
             ("Review", "Authority sorts by rank spread across models. Positive rank loss and share loss indicate lower authority after the stated adjustment. Filter Links by To for source pages."),
             ("Calibration", matches.Count == 0 || graph.Preview || count == 0 ? reason :
-                $"{matches.Count(m => m.Page != null)} of {matches.Count} matched. Outcome periods must start after {AuthorityCalibration.Cutoff(run):O} UTC. Verify actual crawl completion independently."),
+                $"{matches.Count(m => m.Page != null)} of {matches.Count} matched. Edits and outcomes must follow {AuthorityCalibration.Cutoff(run):O} UTC (latest crawl start, HTTP end or request start if duration missing). Verify crawl completion."),
             ("Samples", "Each metric uses the same URLs for all models within a cohort. Missing counts matched rows without the metric. Coverage divides sample by all eligible pages. Ties count extra rows beyond distinct values."),
-            ("Interpretation", "Spearman uses average ranks for 3+ nonconstant pairs. Lower position is better. Improvement = baseline minus later position. Blank results have no estimate."),
+            ("Interpretation", "Spearman uses average ranks for 3+ nonconstant pairs. Lower position is better. Improvement = baseline minus later position, rounded to 6 decimal places. Blank results have no estimate."),
             ("Limits", "Observed crawl only. Match demand, external links and content quality before collecting outcomes. Multiple comparisons, selection and sparse coverage limit interpretation. No Google weights, causal lift or winner inferred.")
         };
         ExcelReport.Add(package, "Method", method.Select(x => new { x.Topic, x.Detail }));
@@ -87,7 +87,7 @@ internal static class AuthorityReport
                 r.Impressions, r.Position, r.VerifiedGooglebotVisits, r.Indexed, r.CanonicalAgreement, r.Relevance,
                 BaselineStart = r.BaselineStart?.ToString("O"), BaselineEnd = r.BaselineEnd?.ToString("O"),
                 r.BaselinePosition, EditDate = r.EditDate?.ToString("O"), r.EditNote,
-                Improvement = r.BaselinePosition - r.Position
+                r.Improvement
             };
         }), "No observations supplied.");
         ExcelReport.Add(package, "Calibration", AuthorityCalibration.Compare(graph, matches), reason);

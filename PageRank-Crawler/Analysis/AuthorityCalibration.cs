@@ -9,7 +9,13 @@ internal sealed record AuthorityObservation(
     long? Impressions = null, double? Position = null, long? VerifiedGooglebotVisits = null,
     bool? Indexed = null, bool? CanonicalAgreement = null, double? Relevance = null,
     DateOnly? BaselineStart = null, DateOnly? BaselineEnd = null, double? BaselinePosition = null,
-    DateOnly? EditDate = null, string? EditNote = null);
+    DateOnly? EditDate = null, string? EditNote = null)
+{
+    // Convert the validated positions before subtraction so identical decimal changes stay tied.
+    internal double? Improvement => BaselinePosition is { } before && Position is { } after
+        ? (double)decimal.Round((decimal)before - (decimal)after, 6, MidpointRounding.AwayFromZero)
+        : null;
+}
 
 internal sealed record AuthorityMatch(AuthorityObservation Row, PageAuthority? Page, string Status);
 
@@ -40,9 +46,23 @@ internal static class AuthorityCalibration
             ?? throw new InvalidDataException("Supply a JSON array of observations.");
     }
 
-    // CrawledAt records the start. Include later recorded HTTP requests on a multi-day crawl.
+    // Neither crawl start nor the last HTTP observation establishes browser completion.
     internal static DateOnly Cutoff(RunSnapshot run) => DateOnly.FromDateTime(run.Pages
-        .Select(p => p.Http?.StartedAt ?? default).Append(run.CrawledAt).Max().UtcDateTime);
+        .Select(p => RequestEnd(p.Http)).Append(run.CrawledAt.UtcDateTime).Max());
+
+    private static DateTime RequestEnd(HttpObservation? http)
+    {
+        if (http == null || http.StartedAt == default) return default;
+        var start = http.StartedAt.UtcDateTime;
+        if (http.ElapsedMs is not { } ms) return start;
+        if (!double.IsFinite(ms) || ms < 0 || ms > (DateTime.MaxValue - start).TotalMilliseconds)
+            throw new InvalidDataException("Invalid HTTP elapsed time in the saved crawl.");
+        return start.AddMilliseconds(ms);
+    }
+
+    // Leave six decimal places within 15 significant digits for the reported change.
+    private static bool ValidPosition(double position) =>
+        double.IsFinite(position) && position is >= 1 and < 1_000_000_000;
 
     internal static List<AuthorityMatch> Match(RunSnapshot run, AuthorityGraph graph, List<AuthorityObservation> rows)
     {
@@ -67,7 +87,7 @@ internal static class AuthorityCalibration
             if (!keys.Add((row.Url, row.Start, row.End, row.Market, row.Device, row.Query)))
                 throw Invalid("one cohort and one record per URL, period, market, device and query");
             if (row.Impressions is < 0 or > MAX_EXACT_COUNT || row.VerifiedGooglebotVisits is < 0 or > MAX_EXACT_COUNT
-                || row.Position is { } position && (!double.IsFinite(position) || position < 1 || row.Impressions == 0)
+                || row.Position is { } position && (!ValidPosition(position) || row.Impressions == 0)
                 || row.Relevance is { } relevance && (!double.IsFinite(relevance) || relevance is < 0 or > 1 || row.Query == "all"))
                 throw Invalid("valid counts, position with nonzero or unknown impressions, and query-specific relevance in [0,1]");
 
@@ -76,7 +96,7 @@ internal static class AuthorityCalibration
             if (edited && (row.BaselineStart is not { } start || start == default || row.BaselineEnd is not { } end
                 || end >= first || end.DayNumber - start.DayNumber != row.End.DayNumber - row.Start.DayNumber
                 || row.EditDate is not { } edit || edit <= cutoff || edit >= row.Start
-                || row.BaselinePosition is not { } prior || prior < 1 || !double.IsFinite(prior)
+                || row.BaselinePosition is not { } prior || !ValidPosition(prior)
                 || row.Position == null || string.IsNullOrWhiteSpace(row.EditNote)))
                 throw Invalid("pre-crawl baseline dates of equal duration, both positions and a documented edit between crawl and outcome");
 
@@ -96,7 +116,7 @@ internal static class AuthorityCalibration
         ("Indexed", r => Indicator(r.Indexed)),
         ("Canonical agreement", r => Indicator(r.CanonicalAgreement)),
         ("Query relevance", r => r.Relevance),
-        (POSITION_IMPROVEMENT, r => r.BaselinePosition - r.Position)
+        (POSITION_IMPROVEMENT, r => r.Improvement)
     ];
 
     private static readonly (string Name, Func<PageAuthority, double> Rank)[] Models =
