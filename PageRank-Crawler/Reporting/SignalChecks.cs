@@ -64,12 +64,12 @@ internal static class SignalChecks
             }
         }
 
-        foreach (var cluster in pages.Values.Select(Location).OfType<LocalPage>().GroupBy(p => p.Subject))
+        foreach (var cluster in pages.Values.Select(Location).OfType<LocalPage>()
+                     .Where(p => p.Funnel != null).GroupBy(p => (p.Subject, p.Main, p.Body, p.Funnel)))
         {
             // A common template, city or checkout is insufficient. The complete visible copy
             // and main region must be interchangeable for the same verified physical site.
-            if (cluster.Select(p => p.Page.Url.TrimEnd('/')).Distinct().Count() < 2 || cluster.Any(p => p.Funnel == null) ||
-                cluster.Select(p => (p.Main, p.Body, p.Funnel)).Distinct().Count() != 1) continue;
+            if (cluster.Select(p => p.Page.Url.TrimEnd('/')).Distinct().Count() < 2) continue;
             foreach (var local in cluster)
                 rows.Add(Row(local.Page, Doorway, local.Subject,
                     $"{cluster.Count()} pages for one store. Matching visible text and a single main link destination. No distinct address, hours or route observed.",
@@ -131,7 +131,7 @@ internal static class SignalChecks
             Description => page.Indexable && rendered.DescriptionCaptureTruncated == false &&
                 !string.IsNullOrWhiteSpace(page.MetaDescription),
             Language => page.Indexable && !raw.SampleLimitReached && !rendered.SampleLimitReached &&
-                page.Diagnostics?.Alternates?.All(a => a?.Target is { Length: > 0 } && a.State is "reciprocal" or "return link not observed") == true &&
+                page.Diagnostics?.Alternates?.All(a => a?.Target is { Length: > 0 } && a.State is "reciprocal" or "return link not observed" or "unobserved") == true &&
                 page.Study?.All(r => r?.Values != null) == true,
             Doorway => page.Indexable && !page.CanonicalDiffers && page.Canonical == page.Url &&
                 doc.TokenComparisonPartial == false && !raw.SampleLimitReached && !rendered.SampleLimitReached &&
@@ -156,6 +156,15 @@ internal static class SignalChecks
         yield return ("LCP", row.LcpP75Ms, 4000, " ms");
         yield return ("INP", row.InpP75Ms, 500, " ms");
         yield return ("CLS", row.ClsP75, 0.25m, "");
+    }
+
+    internal static IEnumerable<(string Page, string Subject, DateTimeOffset End)> CruxPeriods(RunSnapshot run)
+    {
+        foreach (var row in run.OptionalImports?.Crux ?? [])
+            if (Exact(row))
+                foreach (var metric in Metrics(row))
+                    if (metric.Value >= 0)
+                        yield return (row.Page, $"{row.FormFactor} {metric.Metric}", End(row));
     }
 
     internal static bool CanRecheckCrux(RunSnapshot run, FindingEvidence previous, bool later) =>
@@ -195,8 +204,7 @@ internal static class SignalChecks
             !body.Contains(main, StringComparison.Ordinal) || rendered.Anchors is not { Count: > 0 } anchors ||
             anchors.Any(a => string.IsNullOrWhiteSpace(a?.Href) || string.IsNullOrWhiteSpace(a.Region))) return null;
 
-        // Retain measured counterexamples in the group. A local destination, a service,
-        // or directions on any member rule out this narrow, single-funnel pattern.
+        // Keep measured counterexamples for rechecks without suppressing a separate matching pair.
         var links = anchors.Where(a => a.Region == "main").ToArray();
         if (links.Length == 0) return null;
         var destinations = links.Select(a => a.Href).Distinct().ToArray();
@@ -220,10 +228,12 @@ internal static class SignalChecks
     {
         var place = TextTokens.Tokenize(market);
         var words = TextTokens.Tokenize(body);
+        // Accept a generic "find a <category> in <market>" invitation across industries.
+        if (words is ["find", "a", var category, "in" or "near", var city, ..] &&
+            category.All(char.IsLetter) && place.Contains(city)) words.RemoveAt(2);
         return words.Count > 0 && words.All(word => place.Contains(word) || word is
             "a" or "the" or "our" or "your" or "us" or "in" or "near" or "at" or "to" or "you" or
             "find" or "choose" or "visit" or "get" or "buy" or "join" or "sign" or "up" or "now" or "today" or
-            "car" or "auto" or "wash" or "washes" or "locations" or "location" or "membership" or
-            "unlimited" or "checkout" or "express" or "concepts" or "home" or "menu" or "login");
+            "locations" or "location" or "membership" or "checkout" or "home" or "menu" or "login");
     }
 }

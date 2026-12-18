@@ -38,6 +38,21 @@ public class NegativeSignalTests
     }
 
     [Fact]
+    public void Weak_keyword_match_is_named_and_prioritized_below_direct_observations()
+    {
+        var run = Login();
+        var page = run.Pages[0];
+        page.IndexablePageRank = 1;
+        run.Issues.Add(new() { Code = "keyword-on-low-pagerank-page", Url = page.Url, Detail = "\"gym in Columbus\" is targeted here" });
+        var ranked = FindingPriority.Rank(run, FindingBuilder.Build(run));
+        var signals = NegativeSignalSheet.Build(ranked, [], 100);
+        Assert.Equal("duplicate-title", signals[0].Finding.Family);
+        Assert.Equal("Low", signals[1].Severity);
+        Assert.Equal("Low", signals[1].Confidence);
+        Assert.Contains("gym in Columbus", signals[1].Label);
+    }
+
+    [Fact]
     public void No_current_risks_means_no_active_repairs_from_history()
     {
         var run = Run();

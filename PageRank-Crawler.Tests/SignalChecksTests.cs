@@ -94,6 +94,7 @@ public class SignalChecksTests
         alt.Put("language", "fr");
         source.Study.Add(alt);
         source.Diagnostics!.Alternates.Add(new("fr", null, target.Url, "return link not observed"));
+        target.Diagnostics!.Alternates.Add(new("es", null, Site + "/es", "unobserved"));
         var finding = Assert.Single(SignalChecks.Build(run));
         Assert.Equal("hreflang-return-link", finding.Family);
         Assert.Equal(target.Url, Assert.Single(finding.Evidence).TargetUrl);
@@ -146,6 +147,31 @@ public class SignalChecksTests
         rendered.Regions.Add(new("main", copy));
         rendered.Anchors.Add(new() { Region = "main", Href = Site + "/join", Text = "Join today", TextByteLength = 10 });
         return page;
+    }
+
+    [Fact]
+    public void Another_useful_store_page_cannot_resolve_an_unchanged_doorway_pair()
+    {
+        var old = Run();
+        old.CrawledAt = old.CrawledAt.AddDays(-1);
+        old.Pages = [Location("east"), Location("west")];
+        var current = Run();
+        current.Pages = [Location("east"), Location("west"), Location("central", "Free vacuums. Join today")];
+        var row = Assert.Single(FindingHistory.Compare(current, [old]));
+        Assert.Equal("Persistent", row.Status);
+        Assert.Equal(2, row.ObservedPages);
+    }
+
+    [Fact]
+    public void Generic_location_invitation_works_across_industries()
+    {
+        var run = Run();
+        const string copy = "Find a gym in Columbus. Join today";
+        run.Pages = [Location("east", copy), Location("west", copy)];
+        var finding = Assert.Single(FindingBuilder.Build(run));
+        Assert.Equal("location-doorway-review", finding.Family);
+        Assert.Equal(WorkList.Review, finding.List);
+        Assert.NotEmpty(finding.Id);
     }
 
     [Fact]

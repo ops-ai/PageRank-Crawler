@@ -20,7 +20,6 @@ internal static class NegativeSignalSheet
         "error-with-inbound-links" => "Links to an error page",
         "redirect-loop" => "Redirect loop",
         "robots-blocked-but-linked" => "Linked URL blocked by robots.txt",
-        "not-fetched" => "Page fetch failed",
         "redirect-chain" => "Multiple redirects",
         "canonical-points-elsewhere" => "Different canonical destination",
         "noindex-with-inbound-links" => "Links to an excluded page",
@@ -34,8 +33,8 @@ internal static class NegativeSignalSheet
         "duplicate-h1" => "Shared main heading",
         "crawl-trap" => "Excess URL variants",
         "near-duplicate" => "Very similar copy",
-        "keyword-cannibalization" => "Possible overlap in search intent",
-        "keyword-on-low-pagerank-page" => "Weak internal support for a target",
+        "keyword-cannibalization" => $"Possible overlap in search intent\n{Preview(f.Subject, 70)}",
+        "keyword-on-low-pagerank-page" => $"Weak internal support\n{Preview(f.Subject, 70)}",
         "missing-structured-data" => "Expected markup missing",
         "high-pagerank-low-impressions" => "Strong links with few impressions",
         "indexable-not-indexed" => "Indexable page absent from index",
@@ -55,7 +54,7 @@ internal static class NegativeSignalSheet
         "error-with-inbound-links" or "redirect-loop" or "indexable-not-indexed" or
             "rendered-noindex-change" or "poor-crux" => "High",
         "missing-meta-description" or "repeated-description" or "missing-h1" or
-            "duplicate-h1" or "rendered-only-links" => "Low",
+            "duplicate-h1" or "rendered-only-links" or "keyword-cannibalization" or "keyword-on-low-pagerank-page" => "Low",
         _ when f.Evidence.Any(e => e.Outcome == Visibility.VisibilityReport.Confirmed) => "High",
         _ => "Medium"
     };
