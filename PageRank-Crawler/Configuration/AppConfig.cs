@@ -13,6 +13,8 @@ public sealed class Neo4jConfig
 {
     public bool Enabled { get; set; }
 
+    public int? KeepCompleted { get; set; }
+
     public string Environment { get; set; } = "default";
 
     public string Uri { get; set; } = "bolt://localhost:7687";

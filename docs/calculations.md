@@ -29,6 +29,7 @@ Use the same prefix through `--` for the [commands](../PageRank-Crawler/Program.
 | `benchmark <manifest.json> <new-report.json>` | Tests earlier link suggestions against later crawls and a held-out site | [Offline evaluation](link-benchmark.md) in JSON |
 | `authority <snapshot.json> <new.xlsx> [--observations <file>]` | Compares four link models and optionally checks them against later observations | [Authority workbook](authority.md) |
 | `authority-history <manifest.json> <history.json>` | Verifies previous inputs and replays dated model comparisons | [Calibration history](authority.md#schedule-calibration-history) in JSON |
+| `graph-retention <origin> <environment> --keep N` | Previews completed Neo4j runs outside the newest N for one origin and environment | Lists candidates and counts. Deletion requires a separate [approved apply](graph-retention.md#apply-a-reviewed-preview) |
 | `serp plan`, `serp collect`, `serp replay` | [Separate organic comparison](organic.md). Only collection can spend provider credits and fetch landing pages | Plan estimate, saved run evidence or comparison workbook |
 
 Configuration starts in `appsettings.json`, with local file and `PAGERANK_` environment overrides. For example, `PAGERANK_Crawl__MaxPages` sets the page limit. See [crawl settings](../PageRank-Crawler/appsettings.json) and [defaults](../PageRank-Crawler/Configuration/AppConfig.cs). Pass `--keywords <file>` with one phrase per line when crawling. Replay can use a different planning list, but it cannot recover uncaptured page matches. Re-crawl to measure new phrases. Regeneration replaces workbook edits. Keep a review copy and store decisions in the supported input files.
@@ -172,7 +173,9 @@ Enable [Neo4j](../README.md#neo4j) with `PAGERANK_Neo4j__Enabled=true` to retain
 
 [Graph Data Science](../PageRank-Crawler/Graph/GraphAnalytics.cs) uses temporary projections scoped to a run for raw and weighted PageRank and editorial Louvain communities. The community graph combines followed main-content links in both directions after taking the strongest placement per direction. The workbook calculates its own partitions locally. Compare membership by URL across runs.
 
-**Retention.** Crawling and search imports never automatically prune history. If `help` lists `graph-retention`, use `graph-retention <origin> <environment> --keep N` to preview completed runs outside the newest N for that exact scope. N must be positive. Review the candidate IDs and counts before using `--apply <preview-hash>`. Apply rechecks ownership and scope in a transaction. Back up first, stop other writers, use full graph visibility and reserve crawler IDs. Records exactly imitating the schema and IDs are indistinguishable. Local files and GDS projections remain untouched.
+**Retention.** Crawling and search imports never automatically prune history. With storage enabled, [preview the retention plan](graph-retention.md) using the exact stored origin without a trailing slash and the configured environment. Supply a positive keep count with `--keep` or `PAGERANK_Neo4j__KeepCompleted`. Review the candidate IDs and counts before using `--apply <preview-hash>`.
+
+Apply rechecks ownership, scope and graph contents in a transaction. Back up first, stop other writers, use full graph visibility and reserve crawler IDs. Records exactly imitating the schema and IDs are indistinguishable. Local files and GDS projections remain untouched.
 
 ### Topics and navigation
 
