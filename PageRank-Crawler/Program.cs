@@ -54,6 +54,9 @@ public static class Program
 
             switch (args[0])
             {
+                case "graph-retention":
+                    await GraphRetentionCommand.RunAsync(config.Neo4j, args[1..], cancellationToken);
+                    return 0;
                 case "crawl":
                     if (args.Length < 2)
                         throw new InvalidOperationException("crawl needs a start URL.");
@@ -101,6 +104,8 @@ public static class Program
         Console.WriteLine("""
             PageRank crawler
 
+              graph-retention <origin> <environment> [--keep <N>] [--apply <preview-hash>]
+                              Preview Neo4j retention. See docs/graph-retention.md before applying.
               crawl <url>     Crawl a site as Googlebot Smartphone and write a report
               <url>           Same as crawl
               gsc             Import Search Console and join it to the latest crawl
