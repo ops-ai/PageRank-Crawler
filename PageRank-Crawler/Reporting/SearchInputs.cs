@@ -7,6 +7,7 @@ namespace PageRank_Crawler.Reporting;
 
 internal sealed record SearchInputs
 {
+    internal AnalysisProfile Profile { get; init; } = AnalysisProfile.Full;
     public string[] Brands { get; init; } = [];
     public string[] AmbiguousBrands { get; init; } = [];
     public Dictionary<string,string> Targets { get; init; } = [];
@@ -32,6 +33,7 @@ internal sealed record SearchInputs
             }
             catch (JsonException ex) { throw new InvalidDataException("Invalid search plan JSON.", ex); }
         }
+        plan = plan with { Profile = options.Profile };
         var baseline = options.Baseline == null ? null : RunSnapshotStore.Load(options.Baseline);
         if (baseline != null && (!Uri.TryCreate(baseline.StartUrl, UriKind.Absolute, out var origin)
             || origin.Scheme is not ("https" or "http") || baseline.Pages.Count == 0))

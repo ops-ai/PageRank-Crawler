@@ -123,6 +123,27 @@ add,https://example.com/about,https://example.com/locations/dallas
 remove,https://example.com/locations/dallas,https://example.com/locations/dallas?page=2
 ```
 
+### Choose the workbook analysis profile
+
+Append `--profile quick`, `--profile standard` or `--profile full` to `crawl <url>`, the bare URL shortcut, `gsc` (including `--csv`) or `report`. The flag overrides `PAGERANK_Crawl__AnalysisProfile` and the `Crawl` setting in `appsettings.local.json`, for example `{"Crawl":{"AnalysisProfile":"standard"}}`. Profile names are case insensitive. An unknown selection stops the command before crawling, importing or writing a report.
+
+| Profile | Workbook scope |
+| --- | --- |
+| `quick` | Crawl Summary, Page Stats and raw Issue Detail. Check fetch and indexing problems, saved graph scores and available page clicks and impressions. Skips finding review and history, topic analysis, planning, recommendations, simulations and detailed evidence tabs. Verify raw issue coverage before prioritizing work. |
+| `standard` | Normal audit with ranked findings, history, PageRank, topic diagnostics, supporting evidence and any requested planning. Skips candidate generation and simulations for Link Opportunities and Authority Simulation. |
+| `full` (default) | Includes Link Opportunities and Authority Simulation for reviewing proposed link edits and exporting accepted changes with `whatif`. |
+
+Use Crawl Summary to check which analysis ran. To compare the same saved crawl offline, write separate reports.
+
+```sh
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json triage.xlsx --profile quick
+dotnet run --project PageRank-Crawler -- report runs/example.com/20260101-120000/snapshot.json audit.xlsx --profile full
+```
+
+Profiles control workbook cost. They leave crawling, snapshot capture, scoring, graph storage and Search Console import behavior unchanged. A quick crawl or import keeps the evidence for later replay. Each command chooses its own profile. Supply the search plan and baseline again on replay if needed.
+
+All profiles validate supplied report inputs and protect them from output collisions. Quick skips planning sheets even when optional inputs are present. Neighborhood discovery and explicit geography refreshes can still download data. Use `--locations off` without neighborhood options to skip geography.
+
 ### Choose location planning at runtime
 
 Append `--locations` to `crawl <url>`, the bare URL shortcut, `gsc` (including CSV imports) or `report`. The choice applies to that invocation. Use the same flag when refreshing a workbook, or set `Crawl:LocationMode` in appsettings.local.json or `PAGERANK_Crawl__LocationMode` in the environment. A command-line choice takes precedence. Crawl Summary records the mode.

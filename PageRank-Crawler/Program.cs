@@ -127,6 +127,8 @@ public static class Program
               whatif <edits.csv|reviewed.xlsx> [--snapshot <file>]   Estimate local link effects
 
             Workbook options for crawl, <url>, gsc and report:
+              --profile quick|standard|full          Quick technical summary, standard audit or full audit with link simulations.
+                                                     Overrides Crawl:AnalysisProfile (default full).
               --search-plan <file>                   Brand terms, query targets, redirects and priority store URLs.
               --baseline <snapshot.json>             Compare a launch candidate with a separate production crawl.
               --locations off|cities|neighborhoods   Choose location planning for this run.
