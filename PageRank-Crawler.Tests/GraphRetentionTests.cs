@@ -40,7 +40,7 @@ public class GraphRetentionTests
     [Fact]
     public void Requires_canonical_writer_identity_and_breaks_utc_ties_by_run_id()
     {
-        var first = new CompletedRun(1, Older, Date, null);
+        var first = new CompletedRun(1, Older, Date, null, "Local", "Local", "NoEdges");
         var second = first with { Id = 2, RunId = "222233445566778899aabbccddeeff00" };
         var newest = first with { Id = 3, RunId = "012233445566778899aabbccddeeff00", CrawledAt = "2026-01-01T00:00:00.0000001Z" };
         Assert.Equal([newest, second, first], GraphRetention.Order([first, newest, second]));
@@ -83,6 +83,7 @@ public class GraphRetentionTests
             Queries = [new() { Query = "tea", Page = Site, Clicks = 1, Impressions = 2 }]
         };
         await store.PublishAsync(old, config, NullLogger.Instance, default);
+        old.Pages.Add(new() { Url = Site + "/search", GscOnly = true, HasSearchPerformanceRow = true, CoverageState = "Indexed" });
         await store.UpdateGscAsync(old, config, default);
         async Task Run(string cypher) => await (await session.RunAsync(cypher, new { id = Older, site = Site })).ConsumeAsync();
         await Run("""
@@ -104,8 +105,38 @@ public class GraphRetentionTests
         Assert.Equal(3, preview.History.Length);
         Assert.Equal(2, preview.Expired.Count);
         Assert.Equal(5, preview.Edges.Count);
-        Assert.Equal(9, preview.Nodes.Count);
+        Assert.Equal(10, preview.Nodes.Count);
         var before = await Count("(n)");
+        async Task Reject(string change, string restore)
+        {
+            await Run(change);
+            await Assert.ThrowsAsync<InvalidDataException>(() => Check());
+            await Assert.ThrowsAsync<InvalidDataException>(() => Check(preview.Hash));
+            await Run(restore);
+            Assert.Equal(before, await Count("(n)"));
+            Assert.Equal(6, await Count("()-[]->()"));
+        }
+
+        const string retained = "MATCH (r:CrawlRun {Site: $site, Status: 'Complete', Environment: 'production'}) WITH r ORDER BY r.CrawledAt DESC, r.RunId DESC LIMIT 1 ";
+        await Reject(retained + "SET r.Other = 1", retained + "REMOVE r.Other");
+        await Reject(retained + "SET r.SearchUpdatedAt = toString(datetime())", retained + "REMOVE r.SearchUpdatedAt");
+        const string page = "MATCH (p:Page {RunId: $id, Url: $site}) ";
+        await Reject(page + "SET p.StatusCode = 'manual'", page + "SET p.StatusCode = 0");
+        await Reject(page + "REMOVE p.Captured", page + "SET p.Captured = true");
+        await Reject(page + "CREATE (:Page {RunId: $id, Url: $site})", page + "WHERE p.Captured IS NULL DELETE p");
+        await Reject(page + "CREATE (p)-[:LINKS {Count: 'manual'}]->(p)", page + "MATCH (p)-[e:LINKS]->(p) DELETE e");
+        const string placement = "MATCH (:Page {RunId: $id})-[e:LINKS]->(:External) ";
+        await Reject(placement + "SET e.Count = 'manual'", placement + "SET e.Count = 1");
+        await Reject(placement + "REMOVE e.InRawHtml", placement + "SET e.InRawHtml = false");
+        const string redirect = "MATCH (:Page {RunId: $id})-[e:REDIRECTS_TO]->() ";
+        await Reject(redirect + "SET e.StatusCode = '301'", redirect + "SET e.StatusCode = 301");
+        const string hit = "MATCH (:Page {RunId: $id})-[e:TARGETS]->() ";
+        await Reject(hit + "SET e.Url = 'other'", hit + "SET e.Url = $site");
+        await Reject(hit + "SET e.Keyword = 'other'", hit + "SET e.Keyword = 'tea'");
+        await Reject(hit + "REMOVE e.BodyCount", hit + "SET e.BodyCount = 0");
+        const string rank = "MATCH (:Query {RunId: $id})-[e:RANKS]->() ";
+        await Reject(rank + "REMOVE e.Impressions, e.Ctr, e.Position", rank + "SET e.Impressions = 2.0, e.Ctr = 0.0, e.Position = 0.0");
+        Assert.Equal(preview.Hash, (await Check()).Hash);
         await Run("MATCH (r:CrawlRun {Site: $site, Status: 'Complete'}) WHERE r.RunId <> $id REMOVE r.RawSource");
         await Assert.ThrowsAsync<InvalidDataException>(() => Check(preview.Hash));
         await Run("MATCH (r:CrawlRun {Site: $site, Status: 'Complete'}) WHERE r.RunId <> $id SET r.RawSource = 'Local'");
