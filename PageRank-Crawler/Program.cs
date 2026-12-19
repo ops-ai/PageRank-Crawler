@@ -69,9 +69,9 @@ public static class Program
                     DiffCommand.Run(config, logger, args.Skip(1).ToArray());
                     return 0;
                 case "whatif":
-                    if (args.Length < 2)
-                        throw new InvalidOperationException("whatif needs a CSV file of link edits.");
-                    WhatIfCommand.Run(config, logger, args[1]);
+                    if (args.Length != 2 && args is not [_, _, "--snapshot", _])
+                        throw new InvalidOperationException("Use whatif edits.csv or whatif reviewed.xlsx --snapshot snapshot.json.");
+                    WhatIfCommand.Run(config, logger, args[1], args.Length == 4 ? args[3] : null);
                     return 0;
                 default:
                     PrintHelp();
@@ -110,7 +110,7 @@ public static class Program
               serp collect <config.json> <dir> --budget <0-40>  Use SerpApi and fetch public landing pages
               serp replay <dir> [snapshot.json]           Rebuild comparison offline
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
-              whatif <file>   Recompute indexable PageRank after link edits in a CSV
+              whatif <edits.csv|reviewed.xlsx> [--snapshot <file>]   Estimate local link effects
 
             Workbook options for crawl, <url>, gsc and report:
               --search-plan <file>                   Brand terms, query targets, redirects and priority store URLs.

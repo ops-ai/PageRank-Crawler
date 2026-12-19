@@ -123,6 +123,7 @@ internal static class SearchSheets
                 Table(sheet, 4, row, Columns.Length, 1);
             }
         }
+        SimulationSheets.Write(package, run, inputs, limit);
         if (!launch) return;
         var priority = inputs.PriorityUrls.Length == 0
             ? sites.Where(s => !s.CanBeDirectory && !s.StatusHolds.Any(h => h is "Inactive" or "Closed")
