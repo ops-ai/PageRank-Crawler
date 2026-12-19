@@ -1,12 +1,12 @@
 # How PageRank-Crawler works
 
-[README and setup](../README.md) · [Commands](#commands-and-files) · [Capture](#capture-and-coverage) · [PageRank](#links-and-pagerank) · [Keywords](#keyword-targets) · [Content](#content-and-evidence) · [Findings](#repair-priorities-and-history) · [Search](#search-and-launches) · [Locations](#locations-and-visibility) · [Graph extensions](#graph-extensions)
+[README and setup](../README.md) · [Commands](#commands-and-files) · [Capture](#capture-and-coverage) · [PageRank](#links-and-pagerank) · [Keywords](#keyword-targets) · [Content](#content-and-evidence) · [Findings](#repair-priorities-and-history) · [Search](#search-and-launches) · [Locations](#locations-and-visibility) · [Graphs](#graph-analysis) · [Link experiments](#link-experiments) · [Demand](#search-demand-and-competitors) · [Authority](#authority-comparisons)
 
 Use this guide to trace a workbook value back to its inputs. Start with **Crawl Summary** to check the host, date, scope and omissions. A captured response, a score calculated from links and an observation imported from Search Console answer different questions. The crawler cannot see Google's private graph, ranking weights, penalties or reasons for choosing a result.
 
-**Version scope.** The first sections describe [the baseline at 1874172](https://github.com/ops-ai/PageRank-Crawler/tree/1874172a4436f09dfcbbdc897b81a2651d9bac36). The [extensions](#graph-extensions) identify the changes in PRs #9–#18 individually. Check `help` in the build you run. A branch may contain only some extensions.
+For a quick audit, start with [report profiles](#report-profiles). To investigate a page that receives most of its links from menus or footers, compare [placement weights](#links-and-pagerank) with the [four authority models](#authority-comparisons).
 
-> **Before crawling, check your Neo4j destination.** The [baseline writer](https://github.com/ops-ai/PageRank-Crawler/blob/1874172a4436f09dfcbbdc897b81a2651d9bac36/PageRank-Crawler/Graph/Neo4jGraphStore.cs) attempts to **delete every node and relationship in the connected database** before loading a crawl. Use a dedicated disposable database with that version. The enable switch and run isolation arrive with [#10](#graph-storage-and-retention). Never assume a failed write preserved the previous graph.
+[Neo4j storage](#graph-storage-and-retention) is optional. You can generate and replay reports from local snapshots without running a graph database.
 
 ## Commands and files
 
@@ -20,14 +20,28 @@ Use the same prefix through `--` for the [commands](../PageRank-Crawler/Program.
 
 | Command | Reads and does | Writes or changes |
 | --- | --- | --- |
-| `crawl <url>` or just `<url>` | Fetches and renders pages, runs the analyses below and attempts graph storage on the baseline | `runs/{host}/{timestamp}/snapshot.json`, optional `screens/`, archived and current `{host}.xlsx` for the newest run |
+| `crawl <url>` or just `<url>` | Fetches and renders pages, analyzes the crawl and saves a graph when Neo4j is enabled | `runs/{host}/{timestamp}/snapshot.json`, optional `screens/`, archived and current `{host}.xlsx` for the newest run |
 | `report <snapshot.json> <output.xlsx>` | Replays captured evidence with optional history, plan, baseline and geography. Skips Chrome and Neo4j. Only explicit `--refresh-geography` permits map downloads on replay | One validated workbook. Choose a new name to keep prior work |
-| `gsc` or `gsc --csv <dir>` | Imports API or CSV evidence into the latest run across hosts in the configured directory. Both can request URLs missed by the crawl | Refreshes that snapshot and reports, attempts graph synchronization. Preserve a copy first if freezing evidence |
+| `gsc` or `gsc --csv <dir>` | Imports API or CSV evidence into the latest run across hosts in the configured directory. Both can request URLs missed by the crawl | Refreshes that snapshot and reports and attempts to sync the matching graph when enabled. Preserve a copy first if freezing evidence |
 | `diff [host]` or `diff <older.json> <newer.json>` | Compares the newest two runs in scope or an explicit pair | `{host}-diff.xlsx` |
-| `whatif <edits.csv>` | Applies `action,from,to` rows to the latest snapshot's indexable edges in memory | `{host}-whatif.xlsx`. No site edits |
+| `whatif <edits.csv> [--snapshot <file>]` | Tests `action,from,to` edits in memory against the selected snapshot or the latest run across hosts | `edits.whatif.xlsx` with an explicit snapshot, otherwise `{host}-whatif.xlsx` |
+| `whatif choices.xlsx --snapshot <file>` | Validates [reviewed edits](link-simulations.md#make-a-review-copy) and simulates the accepted set | `choices.reviewed.csv` and `choices.reviewed.whatif.xlsx` |
+| `benchmark <manifest.json> <new-report.json>` | Tests earlier link suggestions against later crawls and a held-out site | [Offline evaluation](link-benchmark.md) in JSON |
+| `authority <snapshot.json> <new.xlsx> [--observations <file>]` | Compares four link models and optionally checks them against later observations | [Authority workbook](authority.md) |
+| `authority-history <manifest.json> <history.json>` | Verifies previous inputs and replays dated model comparisons | [Calibration history](authority.md#schedule-calibration-history) in JSON |
 | `serp plan`, `serp collect`, `serp replay` | [Separate organic comparison](organic.md). Only collection can spend provider credits and fetch landing pages | Plan estimate, saved run evidence or comparison workbook |
 
 Configuration starts in `appsettings.json`, with local file and `PAGERANK_` environment overrides. For example, `PAGERANK_Crawl__MaxPages` sets the page limit. See [crawl settings](../PageRank-Crawler/appsettings.json) and [defaults](../PageRank-Crawler/Configuration/AppConfig.cs). Pass `--keywords <file>` with one phrase per line when crawling. Replay can use a different planning list, but it cannot recover uncaptured page matches. Re-crawl to measure new phrases. Regeneration replaces workbook edits. Keep a review copy and store decisions in the supported input files.
+
+### Report profiles
+
+Use [`--profile`](../README.md#choose-the-workbook-analysis-profile) with `crawl`, a bare URL, `gsc` or `report` to override `PAGERANK_Crawl__AnalysisProfile`.
+
+* **Quick** produces Crawl Summary, Page Stats and Issue Detail.
+* **Standard** includes the audit and requested planning. It skips Link Opportunities and Authority Simulation.
+* **Full** is the default and includes those analyses when available.
+
+Profiles control workbook generation. Collection, graph storage settings, input validation and requested geography still apply. A missing tab may also reflect unavailable evidence.
 
 ## Capture and coverage
 
@@ -47,7 +61,9 @@ Configuration starts in `appsettings.json`, with local file and `PAGERANK_` envi
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Weight | 1.00 | 0.50 | 0.40 | 0.30 | 0.15 |
 
-**Count the right thing.** Three identical footer links on one page produce three occurrences and one directed pair. The same footer on 100 different pages can create 100 pairs. Outbound counts use saved link rows, including external links. The [Internal Links sheet](../PageRank-Crawler/Reporting/ExcelReport.cs) counts inbound internal rows even when nofollow. **Page Stats** and **PageRank** use the [followed inbound count](../PageRank-Crawler/Analysis/CrawlAnalyzer.cs). Compare **Link Detail** and its occurrence counts to explain the difference. On the baseline, a mixed pair can inherit its strongest region from one occurrence and its follow status from another. #10 keeps mixed placement details and prefers a followed placement.
+**Count the right thing.** Three identical footer links on one page produce three occurrences and one directed pair. The same footer on 100 different pages can create 100 pairs. Outbound counts use saved link rows, including external links. The [Internal Links sheet](../PageRank-Crawler/Reporting/ExcelReport.cs) counts inbound internal rows even when nofollow. **Page Stats** and **PageRank** use the [followed inbound count](../PageRank-Crawler/Analysis/CrawlAnalyzer.cs). Compare **Link Detail** and its occurrence counts to explain the difference.
+
+When a pair has multiple placements, the crawler preserves their details and prefers the strongest followed placement. For example, a nofollow link in the main text cannot raise the weight of a followed footer link. Older snapshots may combine follow status and region from different occurrences.
 
 | Graph | Pages | Edges |
 | --- | --- | --- |
@@ -65,7 +81,7 @@ For example, a source with one main link and one footer link to different eligib
 
 Successful Neo4j Graph Data Science (GDS) calculations can supply stored scores. Local scores provide a fallback. Check the engine per graph. [PageRank display](../PageRank-Crawler/Reporting/PageRankDisplay.cs) keeps the original positive value, reports **score** as `100 × value / graph maximum` and **share** as `value / graph total`. Equal values share competition rank (1, 2, 2, 4). A score of 50 means half the leader's value. Compare shares within the same graph definition and check coverage across runs.
 
-Check **Warnings** for skipped edits and **PageRank Delta** for the estimated change. On the baseline, `whatif` removes a selected resolved pair or adds an absent pair at weight 1. Both endpoints must be indexable. It compares stored before values with a local recomputation after edits, sorted by absolute change. A change in engine scale can distort that delta. [#12](#link-experiments) recomputes both sides locally.
+The [what-if simulation](../PageRank-Crawler/Analysis/WhatIfEngine.cs) recomputes both sides locally on the same eligible pages. Check **Warnings** for skipped edits and **PageRank Delta** for changes in authority and click depth. The [link experiment rules](#link-experiments) explain which edits qualify.
 
 ## Keyword targets
 
@@ -146,30 +162,28 @@ Use the [worksheet inventory](../README.md#worksheet-inventory) for availability
 * High priority needs observed positive search activity and a suitable destination. Medium covers explicit local phrases without confirmed demand. Low includes generated ideas. City-level activity cannot by itself prove demand for a neighborhood. Check existing guides before choosing Improve, Consolidate or Defer. Create also needs verified local differentiation, a suitable parent and a distinct store selection.
 * **Visibility** and **Visibility Findings** combine [18 checks](phase-4.md) for store hours and operating state, duplicate or incomplete profiles, reviews, restrictions, account notices, section and listing comparisons, freshness, mobile and locale discovery, stars, video, historical references, parking and first-screen ads. Owner records and dates can be essential. Separate observed discrepancies, confirmed platform status, context only, missing input and inapplicable checks.
 
-## Graph extensions
+## Graph analysis
 
-Each link below points to the version that introduced the feature. The extensions use different page populations and edge rules. Compare like with like. A **noindex preview** helps inspect staging structure and leaves the page's indexability unchanged.
+Check which pages and links each analysis includes before comparing results. A **noindex preview** helps inspect staging structure and leaves the page’s indexability unchanged.
 
 ### Graph storage and retention
 
-* **Baseline.** Neo4j holds pages, external destinations, keywords, queries and their relationships. It can run raw and weighted PageRank and attempt Louvain on the Page/LINKS graph. That stored community property is separate from the local workbook partitions below.
-* [#10 • Run history](https://github.com/ops-ai/PageRank-Crawler/pull/10) makes storage opt-in with `PAGERANK_Neo4j__Enabled=true`. Each crawl gets a new run ID, origin, environment and capture time. Read only complete runs. Its GDS projections isolate runs and use weighted main links for editorial communities. Search refresh replaces the matching complete run's search evidence. A local snapshot survives graph failure. Keep environments and local directories separate.
-* [#18 • Retention](https://github.com/ops-ai/PageRank-Crawler/blob/198761ef0b300fbc09751da254f43b8be2ec559e/docs/graph-retention.md) adds `graph-retention <origin> <environment> --keep N`. It previews the oldest completed runs outside the newest positive N for that exact scope. No automatic pruning. Applying requires the reviewed hash and revalidates ownership, graph contents and scope in a transaction. Back up first, stop other writers, use full graph visibility and reserve crawler IDs. Records exactly imitating the schema and IDs are indistinguishable. Local files and GDS projections remain untouched.
+Enable [Neo4j](../README.md#neo4j) with `PAGERANK_Neo4j__Enabled=true` to retain graph history. The [writer](../PageRank-Crawler/Graph/Neo4jGraphStore.cs) stores pages, external destinations, keywords, queries and relationships under a unique crawl ID. Each run records the origin, environment and capture time. Read only `Complete` runs. A Search Console refresh replaces search evidence on the matching complete graph. If synchronization fails, use the local snapshot.
 
-### Report profiles
+[Graph Data Science](../PageRank-Crawler/Graph/GraphAnalytics.cs) uses temporary projections scoped to a run for raw and weighted PageRank and editorial Louvain communities. The community graph combines followed main-content links in both directions after taking the strongest placement per direction. The workbook calculates its own partitions locally. Compare membership by URL across runs.
 
-[#16 • Profiles](https://github.com/ops-ai/PageRank-Crawler/pull/16) adds `--profile` on crawl, URL, gsc and report. It overrides `PAGERANK_Crawl__AnalysisProfile`. **Quick** produces Crawl Summary, Page Stats and Issue Detail. **Standard** keeps the audit and requested planning but omits Link Opportunities and Authority Simulation. **Full** is the default and includes those analyses when available. Profiles control workbook work. Collection, storage, input validation and requested geography still apply. A missing tab may also reflect unavailable evidence.
+**Retention.** Crawling and search imports never automatically prune history. If `help` lists `graph-retention`, use `graph-retention <origin> <environment> --keep N` to preview completed runs outside the newest N for that exact scope. N must be positive. Review the candidate IDs and counts before using `--apply <preview-hash>`. Apply rechecks ownership and scope in a transaction. Back up first, stop other writers, use full graph visibility and reserve crawler IDs. Records exactly imitating the schema and IDs are indistinguishable. Local files and GDS projections remain untouched.
 
 ### Topics and navigation
 
-[#9 • Topic Clusters and Topic Authority](https://github.com/ops-ai/PageRank-Crawler/blob/f99ea445c402dde3d546012643f62d3e347ef7e7/docs/topic-clusters.md) uses successful allowed HTML pages, normally indexable, with a noindex fallback if none qualify. Structural includes all regions. Editorial requires main content. Retain the highest positive followed weight per directed pair. Opposite directions add for weighted Louvain clustering at resolution 1. The local search allows 50 sweeps per level and 20 levels. Links determine membership. Text supplies labels afterward.
+[Topic Clusters and Topic Authority](topic-clusters.md) use successful allowed HTML pages, normally indexable, with a noindex fallback if none qualify. Structural includes all regions. Editorial requires main content. Retain the highest positive followed weight per directed pair. Opposite directions add for weighted Louvain clustering at resolution 1. The local search allows 50 sweeps per level and 20 levels. Links determine membership. Text supplies labels afterward.
 
 * **Cohesion** is `2 × internal weight / (2 × internal weight + crossing weight)`. An isolate has no defined cohesion. Compare memberships across runs, since cluster IDs are local.
 * **Label strength** favors shared keywords, then shared title/H1 terms, using `support × ln(1 + page count / site frequency)`. A fallback heading can be only a label suggestion.
 * **Topic share** runs directed PageRank within the cluster for 50 rounds at 0.85. Restart weights start at 1. For a shared keyword add 2 each for title, H1 and URL hits and 1 for heading or body support. For a shared token add 1 for title and 2 for H1. Normalize for both restarts and dangling flow. The highest share selects the representative, breaking ties by URL. Review a representative that does not target the label.
 * **Pillar gap** flags a labeled editorial group of at least three without a targeting page linked from at least half its peers. Confirm that an overview would help visitors.
 
-[#11 • Route analysis](https://github.com/ops-ai/PageRank-Crawler/blob/96e4c121ede56e2d6e46bc44a353066c5ca75ed2/docs/graph-routes.md) includes usable noindex and canonicalized HTML transit pages on the start host and port.
+[Route analysis](graph-routes.md) includes usable noindex and canonicalized HTML transit pages on the start host and port.
 
 * **Content Islands** compares structural and editorial directed shortest paths with weak components (connected when ignoring direction). A page may link out yet have no way in. Resolved HTTP redirects add zero clicks. Canonicals cannot create a route.
 * **Critical Paths** identifies undirected bridges and articulation pages. Directed betweenness sums the fractions of shortest paths through a page, excluding endpoints. It uses up to 128 source pages and a visit budget. Remove one candidate page or ordered pair in memory and rerun reachability to count additional losses. At most 512 candidates are tested, fewer on large graphs. Untested means unknown.
@@ -177,20 +191,20 @@ Each link below points to the version that introduced the feature. The extension
 
 ### Link experiments
 
-[#12 • Context and simulations](https://github.com/ops-ai/PageRank-Crawler/blob/9844cce2eaaabdda1c9b5875bf023bb00b26000a/docs/link-simulations.md) adds **Link Opportunities** and **Authority Simulation**. Start with mapped destinations, unambiguous keyword matches or shared heading terms. Check body context, topic, source share, inbound support and shared main-link neighbors (intersection divided by union). Repeated samples on three or more pages are suppressed. Existing links, including menu and nofollow placements, can disqualify additions.
+[Link Opportunities and Authority Simulation](link-simulations.md) let you evaluate potential edits before changing the site. Start with mapped destinations, unambiguous keyword matches or shared heading terms. Check body context, topic, source share, inbound support and shared main-link neighbors (intersection divided by union). Repeated samples on three or more pages are suppressed. Existing links, including menu and nofollow placements, can disqualify additions.
 
 Candidate discovery caps comparisons at 100,000 and shortlists up to 50 per action. A bounded greedy search recomputes marginal changes. Additions model a main link of weight 1. Removals stress-test a direct pair. Both sides recompute local PageRank and click depth. Single edits start from the original. Cumulative steps include earlier changes of the same action. Inspect losses as well as gains.
 
 * Preferred destinations use normalized weights proportional to `1 + ln(1 + measured impressions)`, with weight 1 for missing demand. Portfolio value sums weight times share. Marginal gain compares adjacent steps. Simulation cohesion is the fraction of main-link weight inside the original fixed editorial groups.
 * Set decisions on a workbook copy, then run `whatif choices.xlsx --snapshot snapshot.json`. It validates the review and exports accepted edits to `choices.reviewed.csv` and combined results to `choices.reviewed.whatif.xlsx`. Repeated actions count once and conflicting actions are skipped. Review before deploying any link.
 
-[#13 • Benchmark](https://github.com/ops-ai/PageRank-Crawler/blob/71c7ae4267fccb1f3d3bba968b31c53106e01ec7/docs/link-benchmark.md) runs `benchmark manifest.json new-report.json` offline. Freeze predictions from the earlier crawl and reserve a separate site. Compare portfolio ordering against 128-bucket neighbor cosine similarity, directed two-hop probability and topic inbound deficit relative to `1 + mean indegree`.
+[Benchmark](link-benchmark.md) runs `benchmark manifest.json new-report.json` offline. Freeze predictions from the earlier crawl and reserve a separate site. Compare portfolio ordering against 128-bucket neighbor cosine similarity, directed two-hop probability and topic inbound deficit relative to `1 + mean indegree`.
 
 Precision at 10 and 25 divides later observed additions by K only with complete slots. A qualifying addition needs a direct followed main placement. Ambiguous repeats, missing endpoints or extraction caps can invalidate a comparison. Older missing cap indicators make results provisional. The known-row rate has a descriptive Wilson interval. Target coverage counts distinct suggested destinations over distinct shortlist destinations. Stability measures pair intersection over union across windows. Only explicit editor rejections count as editorial false positives. The review screen requires complete qualifying windows and at least five percentage points more mean precision at both K values in both splits without losing destination coverage. Later links measure adoption, leaving search impact untested.
 
 ### Search demand and competitors
 
-[#14 • Demand analysis](https://github.com/ops-ai/PageRank-Crawler/blob/93bb178575d155091951e433fcb969595eb95c18/docs/demand.md) reads `demandExports` in the search plan. Supply local keyword volume, ranking-page and optional scoped GSC exports. The crawler does not log into keyword providers. **Demand Scope** separates provider, market, language, device, owned domain and capture date. Count a consistent volume once per declared alias group. Leave conflicts and missing values unknown.
+[Demand analysis](demand.md) reads `demandExports` in the search plan. Supply local keyword volume, ranking-page and optional scoped GSC exports. The crawler does not log into keyword providers. **Demand Scope** separates provider, market, language, device, owned domain and capture date. Count a consistent volume once per declared alias group. Leave conflicts and missing values unknown.
 
 * **Demand Communities** builds separate shared-keyword, title/H1 content and paired-query graphs. Louvain uses intersection over union of features with at least 25% overlap and at least one shared feature (two for content). Features on more than 64 pages or beyond the 250,000 candidate-pair budget can be skipped.
 * **Pillar Page Gaps**, **Keyword Competition** and **Demand Landing Pages** compare intended coverage with eligible candidates and measured URLs. Positive-impression pairs determine leaders by impressions then clicks. Preserve ties. For comparable intent, duplication screens use at least 80% content overlap with three reference terms, or 80% query overlap plus 50% content overlap with two reference terms. Confirm unique utility before consolidating.
@@ -198,7 +212,7 @@ Precision at 10 and 25 divides later observed additions by K only with complete 
 
 ### Authority comparisons
 
-[#15 • Authority](https://github.com/ops-ai/PageRank-Crawler/blob/2264e1e30b9242ade092b09bd3f300d9deb6bdc2/docs/authority.md) runs `authority snapshot.json new.xlsx [--observations later.json]` offline. Check **Method** and **Scope**. Use **Authority**, **Links** and **Templates** to trace a destination's sources. All four models share eligible same-origin indexable HTML pages and retain the strongest followed placement per resolved pair. Unlike ordinary indexable PageRank, aliases cannot add weight. A fully noindex preview uses direct destinations and excludes observations.
+[Authority](authority.md) runs `authority snapshot.json new.xlsx [--observations later.json]` offline. Check **Method** and **Scope**. Use **Authority**, **Links** and **Templates** to trace a destination's sources. All four models share eligible same-origin indexable HTML pages and retain the strongest followed placement per resolved pair. Unlike ordinary indexable PageRank, aliases cannot add weight. A fully noindex preview uses direct destinations and excludes observations.
 
 | Model | Weight per retained pair |
 | --- | --- |
@@ -213,4 +227,4 @@ All four use the local 20-round calculation. Ranks use shares rounded to 12 sign
 
 **Calibration** compares model shares with later impressions, average position, verified bot visits, indexed status, canonical agreement, query relevance and position improvement. Improvement is baseline minus later position, so 8 to 5 gives **+3**. Supply separate, dated comparable cohorts. The outcome must follow the capture cutoff. Improvement also needs equal-length windows and a documented intervening edit. Spearman correlation compares average ranks on paired observations, orienting lower position as better. Fewer than three pairs or constant values leave it undefined. Coverage is paired sample size divided by eligible graph pages.
 
-[#17 • Calibration history](https://github.com/ops-ai/PageRank-Crawler/blob/8f54b7f28a039e9cb392539aaec0c4cf06b3476f/docs/authority.md#schedule-calibration-history) runs `authority-history manifest.json history.json`. Preserve the ordered manifest and all original files. Every run verifies and replays prior pairs, records hashes, separates sites, environments, periods, markets, devices, queries and cohorts, and leaves unchanged history untouched. Compare missing counts, ties and URL sample hashes before interpreting a trend. Supply exports and scheduling separately. Neither command changes the default model or establishes causal lift.
+[Calibration history](authority.md#schedule-calibration-history) runs `authority-history manifest.json history.json`. Preserve the ordered manifest and all original files. Every run verifies and replays prior pairs, records hashes, separates sites, environments, periods, markets, devices, queries and cohorts, and leaves unchanged history untouched. Compare missing counts, ties and URL sample hashes before interpreting a trend. Supply exports and scheduling separately. Neither command changes the default model or establishes causal lift.

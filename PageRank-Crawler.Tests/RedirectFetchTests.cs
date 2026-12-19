@@ -83,6 +83,31 @@ public class RedirectFetchTests
         Assert.True(observed.ConditionalNotModified);
     }
 
+    [Theory]
+    [InlineData(1998, false)]
+    [InlineData(1999, true)]
+    [InlineData(2000, true)]
+    public async Task Raw_link_limit_is_recorded_before_self_links_are_discarded(int selfLinks, bool reached)
+    {
+        const string url = "https://example.com/";
+        var body = "<a href='/next'>Next</a>" + string.Concat(Enumerable.Repeat("<a href='/'>Self</a>", selfLinks));
+        using var http = new HttpClient(new ScriptedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "text/html")
+        }));
+        var config = new CrawlConfig();
+        var fetcher = new PageFetcher(http, config, new UrlNormalizer(new Uri(url)), NullLogger.Instance, RobotsPolicy.AllowAll);
+        var page = Assert.Single(await fetcher.FetchAsync(url, 0, CancellationToken.None));
+        Assert.Equal(1, Assert.Single(page.Links).Count);
+        Assert.Equal(reached, page.LinkExtractionLimitReached);
+
+        var snapshot = new Analysis.CrawlAnalyzer(config).Analyze(new()
+        {
+            Host = "example.com", StartUrl = url, Pages = [page]
+        }, []);
+        Assert.Equal(reached, Assert.Single(snapshot.Pages).LinkExtractionLimitReached);
+    }
+
     private static PageFetcher Fetcher(ScriptedHandler handler, IRobotsPolicy policy)
     {
         var http = new HttpClient(handler);

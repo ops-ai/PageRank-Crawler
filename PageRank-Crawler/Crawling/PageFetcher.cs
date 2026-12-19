@@ -142,6 +142,7 @@ public sealed class PageFetcher
             page.JsonLdTypes = extracted.JsonLdTypes;
             page.ImgAlts = extracted.ImgAlts;
             var pageNofollow = PageExtractor.HasDirective(page.MetaRobots, "nofollow") || PageExtractor.HasDirective(page.XRobotsTag, "nofollow");
+            page.LinkExtractionLimitReached = extracted.LinkExtractionLimitReached;
             page.Links = PageExtractor.AggregateLinks(finalUrl, extracted, rawExtract, pageNofollow, _normalizer);
             if (rawExtract != null)
             {
@@ -166,6 +167,7 @@ public sealed class PageFetcher
             page.JsonLdTypes = rawExtract.JsonLdTypes;
             page.ImgAlts = rawExtract.ImgAlts;
             var pageNofollow = PageExtractor.HasDirective(page.MetaRobots, "nofollow") || PageExtractor.HasDirective(page.XRobotsTag, "nofollow");
+            page.LinkExtractionLimitReached = rawExtract.LinkExtractionLimitReached;
             page.Links = PageExtractor.AggregateLinks(finalUrl, rawExtract, rawExtract, pageNofollow, _normalizer);
         }
 

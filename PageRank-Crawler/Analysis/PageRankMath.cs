@@ -6,7 +6,16 @@ public static class PageRankMath
         IReadOnlyCollection<string> nodes,
         IReadOnlyCollection<(string From, string To, double Weight)> edges,
         int iterations = 20,
-        double damping = 0.85)
+        double damping = 0.85) => Compute(nodes, edges, iterations, damping, null);
+
+    // Personalization applies to restarts and dangling mass alike. The public
+    // site-wide calculation keeps its uniform distribution.
+    internal static Dictionary<string, double> Compute(
+        IReadOnlyCollection<string> nodes,
+        IReadOnlyCollection<(string From, string To, double Weight)> edges,
+        int iterations,
+        double damping,
+        IReadOnlyDictionary<string, double>? personalization)
     {
         var unique = nodes.Distinct(StringComparer.Ordinal).ToList();
         var index = new Dictionary<string, int>(unique.Count, StringComparer.Ordinal);
@@ -32,9 +41,11 @@ public static class PageRankMath
             outWeight[source] += weight;
         }
 
-        var rank = new double[count];
+        var total = personalization?.Values.Sum() ?? count;
+        var restart = personalization == null ? null : unique.Select(url => personalization[url] / total).ToArray();
+        var rank = restart?.ToArray() ?? new double[count];
         var next = new double[count];
-        Array.Fill(rank, 1d / count);
+        if (restart == null) Array.Fill(rank, 1d / count);
         var baseRank = (1d - damping) / count;
 
         for (var iteration = 0; iteration < iterations; iteration++)
@@ -47,13 +58,15 @@ public static class PageRankMath
             }
 
             var danglingShare = damping * dangling / count;
+            var restartMass = 1d - damping + damping * dangling;
             for (var i = 0; i < count; i++)
             {
                 double incomingRank = 0;
                 foreach (var (from, weight) in incoming[i])
                     incomingRank += rank[from] * (weight / outWeight[from]);
 
-                next[i] = baseRank + danglingShare + damping * incomingRank;
+                var reset = restart == null ? baseRank + danglingShare : restartMass * restart[i];
+                next[i] = reset + damping * incomingRank;
             }
 
             (rank, next) = (next, rank);

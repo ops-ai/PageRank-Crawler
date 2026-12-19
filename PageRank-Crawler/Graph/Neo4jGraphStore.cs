@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Neo4jClient;
 using Neo4jClient.Cypher;
 using PageRank_Crawler.Configuration;
@@ -5,313 +6,253 @@ using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Graph;
 
-public sealed class Neo4jGraphStore : IAsyncDisposable
+internal sealed record GraphScope(string RunId, string Site, string Environment, string CrawledAt)
 {
-    private readonly BoltGraphClient _client;
-
-    public bool RawPageRankComputed { get; private set; }
-
-    private Neo4jGraphStore(BoltGraphClient client)
+    public static GraphScope From(RunSnapshot snapshot, Neo4jConfig config)
     {
-        _client = client;
+        if (!Guid.TryParseExact(snapshot.GraphRunId, "N", out var id) || id == Guid.Empty ||
+            string.IsNullOrWhiteSpace(config.Environment) || snapshot.GraphEnvironment != config.Environment.Trim())
+            throw new InvalidDataException("Missing or mismatched graph identity.");
+
+        var start = new Uri(snapshot.StartUrl);
+        if (!start.Host.Equals(snapshot.Host, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Snapshot host does not match its start URL.");
+        return new(id.ToString("N"), start.GetComponents(UriComponents.SchemeAndServer, UriFormat.UriEscaped), snapshot.GraphEnvironment,
+            snapshot.CrawledAt.UtcDateTime.ToString("O"));
     }
+}
 
-    public static async Task<Neo4jGraphStore> ConnectAsync(Neo4jConfig config, CancellationToken cancellationToken)
+internal sealed record PublishedGraph(GraphScores? Scores, string LouvainStatus, Dictionary<string, long>? Communities);
+
+internal sealed class Neo4jGraphStore(BoltGraphClient client) : IAsyncDisposable
+{
+    public static async Task<Neo4jGraphStore> ConnectAsync(Neo4jConfig config, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (!config.Enabled) throw new InvalidOperationException("Neo4j is disabled.");
         var client = new BoltGraphClient(new Uri(config.Uri), config.User, config.Password);
-        await client.ConnectAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        return new Neo4jGraphStore(client);
-    }
-
-    public async Task ReplaceAsync(RunSnapshot snapshot, IReadOnlyCollection<string> keywords, CancellationToken cancellationToken)
-    {
-        await _client.Cypher.Match("(n)").DetachDelete("n").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        await _client.Cypher.Create("INDEX page_url IF NOT EXISTS FOR (p:Page) ON (p.Url)").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        await _client.Cypher.Create("INDEX keyword_keyword IF NOT EXISTS FOR (k:Keyword) ON (k.Keyword)").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        await _client.Cypher.Create("INDEX external_url IF NOT EXISTS FOR (e:External) ON (e.Url)").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        await _client.Cypher.Create("INDEX query_text IF NOT EXISTS FOR (q:Query) ON (q.Text)").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        var pageRows = snapshot.Pages.Select(page => new
+        try
         {
-            page.Url,
-            page.FinalUrl,
-            page.StatusCode,
-            page.Depth,
-            page.ClickDepth,
-            page.InSitemap,
-            page.RobotsAllowed,
-            page.Indexable,
-            page.IndexableReason,
-            page.IndexableTarget,
-            page.PageRank,
-            page.IndexablePageRank,
-            page.InboundLinks,
-            page.OutboundLinks,
-            page.Title,
-            page.MetaDescription,
-            page.H1,
-            page.Canonical,
-            page.MetaRobots,
-            page.XRobotsTag,
-            page.WordCount,
-            page.RawWordCount,
-            page.RenderedOnlyLinks,
-            JsonLdTypes = page.JsonLdTypes,
-            page.LayoutDuration,
-            page.ScriptDuration,
-            page.TaskDuration,
-            page.JsHeapUsedSize,
-            page.JsHeapTotalSize,
-            page.Nodes,
-            page.JsEventListeners,
-            page.Error
-        }).ToList();
-
-        foreach (var chunk in pageRows.Chunk(200))
-        {
-            await _client.Cypher
-                .Unwind(chunk, "row")
-                .Merge("(p:Page {Url: row.Url})")
-                .Set(@"p.FinalUrl = row.FinalUrl, p.StatusCode = row.StatusCode, p.Depth = row.Depth, p.ClickDepth = row.ClickDepth,
-                    p.InSitemap = row.InSitemap, p.RobotsAllowed = row.RobotsAllowed, p.Indexable = row.Indexable,
-                    p.IndexableReason = row.IndexableReason, p.IndexableTarget = row.IndexableTarget,
-                    p.PageRank = row.PageRank, p.IndexablePageRank = row.IndexablePageRank,
-                    p.InboundLinks = row.InboundLinks, p.OutboundLinks = row.OutboundLinks,
-                    p.Title = row.Title, p.MetaDescription = row.MetaDescription, p.H1 = row.H1,
-                    p.Canonical = row.Canonical, p.MetaRobots = row.MetaRobots, p.XRobotsTag = row.XRobotsTag,
-                    p.WordCount = row.WordCount, p.RawWordCount = row.RawWordCount, p.RenderedOnlyLinks = row.RenderedOnlyLinks,
-                    p.JsonLdTypes = row.JsonLdTypes, p.LayoutDuration = row.LayoutDuration, p.ScriptDuration = row.ScriptDuration,
-                    p.TaskDuration = row.TaskDuration, p.JsHeapUsedSize = row.JsHeapUsedSize, p.JsHeapTotalSize = row.JsHeapTotalSize,
-                    p.Nodes = row.Nodes, p.JsEventListeners = row.JsEventListeners, p.Error = row.Error")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            await client.ConnectAsync().WaitAsync(token);
+            return new(client);
         }
-
-        var internalLinks = snapshot.Links.Where(link => !link.External).Select(LinkRow).ToList();
-        var externalLinks = snapshot.Links.Where(link => link.External).Select(LinkRow).ToList();
-        await WriteLinksAsync(internalLinks, "Page", cancellationToken).ConfigureAwait(false);
-        await WriteLinksAsync(externalLinks, "External", cancellationToken).ConfigureAwait(false);
-
-        var hops = snapshot.Pages.SelectMany(page => page.Redirects)
-            .GroupBy(hop => hop.From + " " + hop.To, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .ToList();
-        foreach (var chunk in hops.Chunk(200))
+        catch
         {
-            await _client.Cypher
-                .Unwind(chunk, "hop")
-                .Merge("(a:Page {Url: hop.From})")
-                .Merge("(b:Page {Url: hop.To})")
-                .Merge("(a)-[r:REDIRECTS_TO]->(b)")
-                .Set("r.StatusCode = hop.StatusCode")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        var canonicals = snapshot.Pages
-            .Where(page => page.Canonical.Length > 0 && !page.Canonical.Equals(page.Url, StringComparison.Ordinal))
-            .Select(page => new { page.Url, page.Canonical })
-            .ToList();
-        foreach (var chunk in canonicals.Chunk(200))
-        {
-            await _client.Cypher
-                .Unwind(chunk, "row")
-                .Match("(a:Page {Url: row.Url})")
-                .Merge("(b:Page {Url: row.Canonical})")
-                .Merge("(a)-[:CANONICAL_TO]->(b)")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        var keywordRows = keywords.Select(keyword => keyword.Trim().ToLowerInvariant()).Where(keyword => keyword.Length > 0).Distinct().ToList();
-        foreach (var chunk in keywordRows.Chunk(500))
-        {
-            await _client.Cypher
-                .Unwind(chunk, "word")
-                .Merge("(k:Keyword {Keyword: word})")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        foreach (var chunk in snapshot.KeywordHits.Chunk(300))
-        {
-            await _client.Cypher
-                .Unwind(chunk, "hit")
-                .Match("(p:Page {Url: hit.Url})")
-                .Match("(k:Keyword {Keyword: hit.Keyword})")
-                .Merge("(p)-[r:TARGETS]->(k)")
-                .Set(@"r.Score = hit.Score, r.TitleHits = hit.TitleHits, r.H1Hits = hit.H1Hits, r.HeadingHits = hit.HeadingHits,
-                    r.UrlHits = hit.UrlHits, r.MetaHits = hit.MetaHits, r.ImgAltHits = hit.ImgAltHits,
-                    r.BodyCount = hit.BodyCount, r.AnchorHits = hit.AnchorHits")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            client.Dispose();
+            throw;
         }
     }
 
-    public async Task<Dictionary<string, (double PageRank, double IndexablePageRank)>> RunPageRankAsync(CancellationToken cancellationToken)
+    // RunId is globally unique. Acquiring it precedes every batch, so a duplicate
+    // import can neither append to nor invalidate a previously completed run.
+    public async Task<PublishedGraph> PublishAsync(RunSnapshot snapshot, Neo4jConfig config, ILogger logger, CancellationToken token)
     {
-        await TryDropAsync("pagerank", cancellationToken).ConfigureAwait(false);
-        await TryDropAsync("indexableRank", cancellationToken).ConfigureAwait(false);
-        await TryDropAsync("communities", cancellationToken).ConfigureAwait(false);
-
-        var linkCount = (await _client.Cypher.Match("()-[l:LINKS]->()").Return<long>("count(l)").ResultsAsync.WaitAsync(cancellationToken).ConfigureAwait(false)).Single();
-        RawPageRankComputed = linkCount > 0;
-        if (RawPageRankComputed)
+        var scope = GraphScope.From(snapshot, config);
+        token.ThrowIfCancellationRequested();
+        await client.Cypher.Create("CONSTRAINT IF NOT EXISTS FOR (r:CrawlRun) REQUIRE r.RunId IS UNIQUE")
+            .ExecuteWithoutResultsAsync();
+        foreach (var (label, key) in new[] { ("Page", "Url"), ("External", "Url"), ("Keyword", "Keyword"), ("Query", "Text") })
         {
-            await _client.Cypher.Call("gds.graph.project('pagerank', 'Page', 'LINKS')").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            await _client.Cypher.Call("gds.pageRank.write('pagerank', { maxIterations: 20, dampingFactor: 0.85, writeProperty: 'PageRank' })")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            await TryDropAsync("pagerank", cancellationToken).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            await client.Cypher.Create($"INDEX IF NOT EXISTS FOR (n:{label}) ON (n.RunId, n.{key})")
+                .ExecuteWithoutResultsAsync();
+        }
 
+        token.ThrowIfCancellationRequested();
+        await client.Cypher.Create("(run:CrawlRun {RunId: $RunId, Site: $Site, Environment: $Environment, CrawledAt: $CrawledAt, Status: 'Loading'})")
+            .WithParams(new { scope.RunId, scope.Site, scope.Environment, scope.CrawledAt }).ExecuteWithoutResultsAsync();
+        try
+        {
+            var editorial = EditorialPages.From(snapshot);
+            await WriteAsync(scope.RunId, snapshot, editorial, token);
+            var analytics = new GraphAnalytics(client, scope.RunId);
+            GraphScores? scores = null;
+            var communities = "NoEdges";
+            Dictionary<string, long>? assignments = null;
             try
             {
-                await _client.Cypher.Call("gds.graph.project('communities', 'Page', 'LINKS')").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-                await _client.Cypher.Call("gds.louvain.write('communities', { writeProperty: 'Community' })").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-                await TryDropAsync("communities", cancellationToken).ConfigureAwait(false);
+                scores = await analytics.PageRankAsync(snapshot, token);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                logger.LogWarning("GDS PageRank unavailable for {RunId} ({Failure}). Keeping local scores.", scope.RunId, ex.GetType().Name);
+            }
+            try
+            {
+                if (editorial.HasEdges)
+                {
+                    assignments = await analytics.CommunitiesAsync(editorial, token);
+                    communities = editorial.Preview ? "Preview" : "Indexable";
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                communities = "Unavailable";
+                logger.LogWarning("GDS Louvain unavailable for {RunId} ({Failure}).", scope.RunId, ex.GetType().Name);
+            }
+
+            // A partial GDS write must never override the local scores. Publish
+            // all results and the run marker in the same transaction.
+            token.ThrowIfCancellationRequested();
+            await client.Cypher.Match("(run:CrawlRun {RunId: $RunId, Status: 'Loading'})")
+                .Set("run.Status = 'Complete', run.RawSource = $raw, run.IndexableSource = $weighted, run.Communities = $communities")
+                .With("run")
+                .Match("(p:Page {RunId: run.RunId, Captured: true})")
+                .Set("""
+                    p.PageRank = CASE WHEN $raw = 'Neo4j' THEN p.GdsRaw ELSE p.PageRank END,
+                    p.IndexablePageRank = CASE WHEN $weighted = 'Neo4j' AND p.Indexable THEN p.GdsWeighted ELSE p.IndexablePageRank END,
+                    p.Community = CASE WHEN $communities IN ['Indexable', 'Preview'] THEN p.GdsCommunity END
+                    """)
+                .Remove("p.GdsRaw, p.GdsWeighted, p.GdsCommunity")
+                .WithParams(new { scope.RunId, raw = scores?.Raw == true ? "Neo4j" : "Local",
+                    weighted = scores?.Weighted == true ? "Neo4j" : "Local", communities })
+                .ExecuteWithoutResultsAsync();
+            return new(scores, communities, assignments);
+        }
+        catch
+        {
+            // A lost connection can leave Loading behind. Readers always require Complete.
+            try
+            {
+                await client.Cypher.Match("(run:CrawlRun {RunId: $RunId, Status: 'Loading'})")
+                    .Set("run.Status = $status")
+                    .WithParams(new { scope.RunId, status = token.IsCancellationRequested ? "Cancelled" : "Failed" })
+                    .ExecuteWithoutResultsAsync();
             }
             catch (Exception)
             {
-                await TryDropAsync("communities", cancellationToken).ConfigureAwait(false);
+                logger.LogWarning("Could not mark interrupted graph run {RunId}.", scope.RunId);
             }
+            token.ThrowIfCancellationRequested();
+            throw;
         }
-
-        var indexableCount = (await _client.Cypher.Match("(p:Page)").Where("p.Indexable = true").Return<long>("count(p)").ResultsAsync.WaitAsync(cancellationToken).ConfigureAwait(false)).Single();
-        if (indexableCount > 0)
-        {
-            const string nodeQuery = "MATCH (p:Page) WHERE p.Indexable = true RETURN id(p) AS id";
-            const string relQuery = """
-                MATCH (a:Page)-[r:LINKS]->(b:Page)
-                WHERE a.Indexable = true AND coalesce(r.Nofollow, false) = false
-                MATCH (target:Page {Url: coalesce(b.IndexableTarget, b.Url)})
-                WHERE target.Indexable = true AND id(a) <> id(target)
-                WITH id(a) AS source, id(target) AS target, sum(coalesce(r.Weight, 1.0)) AS weight
-                RETURN source, target, weight
-                """;
-            await _client.Cypher
-                .Call("gds.graph.project.cypher('indexableRank', $nodeQuery, $relQuery, {validateRelationships: false})")
-                .WithParams(new { nodeQuery, relQuery })
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            await _client.Cypher
-                .Call("gds.pageRank.write('indexableRank', { maxIterations: 20, dampingFactor: 0.85, relationshipWeightProperty: 'weight', writeProperty: 'IndexablePageRank' })")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-            await TryDropAsync("indexableRank", cancellationToken).ConfigureAwait(false);
-        }
-
-        var rows = await _client.Cypher
-            .Match("(p:Page)")
-            .Return(() => new ScoreRow
-            {
-                Url = Return.As<string>("p.Url"),
-                PageRank = Return.As<double>("coalesce(p.PageRank, 0.0)"),
-                IndexablePageRank = Return.As<double>("coalesce(p.IndexablePageRank, 0.0)")
-            })
-            .ResultsAsync.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-        return rows.Where(row => !string.IsNullOrEmpty(row.Url)).ToDictionary(row => row.Url, row => (row.PageRank, row.IndexablePageRank), StringComparer.Ordinal);
     }
 
-    public async Task UpdateGscAsync(RunSnapshot snapshot, CancellationToken cancellationToken)
+    private async Task WriteAsync(string runId, RunSnapshot snapshot, EditorialPages editorial, CancellationToken token)
     {
-        var pages = snapshot.Pages.Where(page => page.Impressions > 0 || page.Clicks > 0 || page.CoverageState.Length > 0).Select(page => new
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var page in snapshot.Pages)
+            if (string.IsNullOrWhiteSpace(page.Url) || !unique.Add(page.Url))
+                throw new InvalidDataException("Missing or duplicate page URL.");
+        var pages = snapshot.Pages.Where(p => !p.GscOnly).Select(p => new
         {
-            page.Url,
-            page.Clicks,
-            page.Impressions,
-            page.Ctr,
-            page.AvgPosition,
-            page.CoverageState,
-            page.IndexVerdict,
-            page.GoogleCanonical,
-            page.LastCrawlTime
-        }).ToList();
+            p.Url, p.FinalUrl, p.StatusCode, p.Depth, p.ClickDepth, p.InSitemap, p.RobotsAllowed,
+            p.Indexable, p.IndexableReason, p.IndexableTarget, p.PageRank, p.IndexablePageRank,
+            p.InboundLinks, p.OutboundLinks, p.Title, p.MetaDescription, p.H1, p.Canonical, p.MetaRobots,
+            p.XRobotsTag, p.WordCount, p.RawWordCount, p.RenderedOnlyLinks, p.JsonLdTypes, p.LayoutDuration,
+            p.ScriptDuration, p.TaskDuration, p.JsHeapUsedSize, p.JsHeapTotalSize, p.Nodes, p.JsEventListeners, p.Error,
+            Captured = true, Editorial = editorial.Urls.Contains(p.Url), EditorialSource = editorial.Sources.Contains(p.Url)
+        });
+        await BatchAsync(pages, q => q.Create("(p:Page {RunId: $runId})").Set("p += row"));
 
-        foreach (var chunk in pages.Chunk(200))
+        foreach (var external in new[] { false, true })
         {
-            await _client.Cypher
-                .Unwind(chunk, "row")
-                .Merge("(p:Page {Url: row.Url})")
-                .Set(@"p.Clicks = row.Clicks, p.Impressions = row.Impressions, p.Ctr = row.Ctr, p.AvgPosition = row.AvgPosition,
-                    p.CoverageState = row.CoverageState, p.IndexVerdict = row.IndexVerdict,
-                    p.GoogleCanonical = row.GoogleCanonical, p.LastCrawlTime = row.LastCrawlTime")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            var label = external ? "External" : "Page";
+            var rows = snapshot.Links.Where(l => l.External == external).SelectMany(edge =>
+                edge.ByRegion().Select(l => new
+                {
+                    l.From, l.To, l.AnchorText, l.Region, l.Nofollow, l.Weight, l.Count, l.InRawHtml,
+                    // Only the aggregate's best followed placement contributes to weighted PageRank.
+                    RankWeight = !l.Nofollow && l.Region == edge.Region ? (edge.Weight > 0 ? edge.Weight : 1d) : (double?)null
+                }));
+            await BatchAsync(rows, q => q.Merge("(a:Page {RunId: $runId, Url: row.From})")
+                .Merge($"(b:{label} {{RunId: $runId, Url: row.To}})")
+                .Create("(a)-[r:LINKS]->(b)")
+                .Set("""
+                    r.AnchorText = row.AnchorText, r.Nofollow = row.Nofollow, r.Region = row.Region,
+                    r.InRawHtml = row.InRawHtml, r.Count = row.Count, r.Weight = row.Weight, r.RankWeight = row.RankWeight
+                    """));
         }
 
-        foreach (var chunk in snapshot.Queries.Where(query => query.Page.Length > 0).Chunk(300))
+        await BatchAsync(snapshot.Pages.SelectMany(p => p.Redirects).DistinctBy(h => (h.From, h.To)), q =>
+            q.Merge("(a:Page {RunId: $runId, Url: row.From})").Merge("(b:Page {RunId: $runId, Url: row.To})")
+                .Create("(a)-[:REDIRECTS_TO {StatusCode: row.StatusCode}]->(b)"));
+        await BatchAsync(snapshot.Pages.Where(p => p.Canonical.Length > 0 && p.Canonical != p.Url)
+            .Select(p => new { p.Url, p.Canonical }), q =>
+            q.Match("(a:Page {RunId: $runId, Url: row.Url})").Merge("(b:Page {RunId: $runId, Url: row.Canonical})")
+                .Create("(a)-[:CANONICAL_TO]->(b)"));
+
+        await BatchAsync(snapshot.Keywords.Select(k => k.Trim().ToLowerInvariant()).Where(k => k.Length > 0).Distinct(),
+            q => q.Merge("(k:Keyword {RunId: $runId, Keyword: row})"));
+        await BatchAsync(snapshot.KeywordHits, q =>
+            q.Merge("(p:Page {RunId: $runId, Url: row.Url})").Merge("(k:Keyword {RunId: $runId, Keyword: row.Keyword})")
+                .Create("(p)-[r:TARGETS]->(k)").Set("r += row"));
+
+        async Task BatchAsync<T>(IEnumerable<T> items, Func<ICypherFluentQuery, ICypherFluentQuery> write)
         {
-            await _client.Cypher
-                .Unwind(chunk, "row")
-                .Merge("(q:Query {Text: row.Query})")
-                .Merge("(p:Page {Url: row.Page})")
-                .Merge("(q)-[r:RANKS]->(p)")
-                .Set("r.Clicks = row.Clicks, r.Impressions = row.Impressions, r.Ctr = row.Ctr, r.Position = row.Position")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var chunk in items.Chunk(200))
+            {
+                token.ThrowIfCancellationRequested();
+                await write(client.Cypher.Unwind(chunk, "row").WithParam("runId", runId)).ExecuteWithoutResultsAsync();
+            }
         }
+    }
+
+    public async Task UpdateGscAsync(RunSnapshot snapshot, Neo4jConfig config, CancellationToken token)
+    {
+        var scope = GraphScope.From(snapshot, config);
+        // Match the workbook's PerformanceValue semantics. Older snapshots can
+        // contain observations without the marker, but cannot prove a zero.
+        static double? Metric(SnapshotPage page, double value) =>
+            page.HasSearchPerformanceRow == true || value != 0 ? value : null;
+        static string? Observed(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+        var pages = snapshot.Pages.Select(page => new
+        {
+            page.Url, page.HasSearchPerformanceRow, page.LastObservedImpressionDate,
+            Clicks = Metric(page, page.Clicks),
+            Impressions = Metric(page, page.Impressions),
+            Ctr = Metric(page, page.Ctr),
+            AvgPosition = Metric(page, page.AvgPosition),
+            CoverageState = Observed(page.CoverageState),
+            IndexVerdict = Observed(page.IndexVerdict),
+            GoogleCanonical = Observed(page.GoogleCanonical),
+            LastCrawlTime = Observed(page.LastCrawlTime),
+            InspectedAt = page.InspectedAt?.ToString("O"),
+            page.GoogleCrawledAs, page.GooglePageFetchState
+        }).ToArray();
+        var queries = snapshot.Queries.Where(q => q.Page.Length > 0).ToArray();
+        token.ThrowIfCancellationRequested();
+        // One transaction replaces only this run's search evidence. Subqueries
+        // preserve the parent row even when the new import has no queries.
+        var count = await client.Cypher.Match("""
+            (run:CrawlRun {RunId: $RunId, Site: $Site, Environment: $Environment, CrawledAt: $CrawledAt, Status: 'Complete'})
+            SET run.SearchUpdatedAt = datetime()
+            WITH run
+            CALL {
+                WITH run
+                MATCH (:Query {RunId: run.RunId})-[old:RANKS]->(:Page {RunId: run.RunId})
+                DELETE old
+            }
+            CALL {
+                WITH run
+                MATCH (p:Page {RunId: run.RunId})
+                REMOVE p.HasSearchPerformanceRow, p.LastObservedImpressionDate, p.Clicks, p.Impressions, p.Ctr, p.AvgPosition,
+                       p.CoverageState, p.IndexVerdict, p.GoogleCanonical, p.LastCrawlTime,
+                       p.InspectedAt, p.GoogleCrawledAs, p.GooglePageFetchState
+            }
+            CALL {
+                WITH run
+                UNWIND $pages AS row
+                MERGE (p:Page {RunId: run.RunId, Url: row.Url})
+                SET p += row
+            }
+            CALL {
+                WITH run
+                UNWIND $queries AS row
+                MERGE (p:Page {RunId: run.RunId, Url: row.Page})
+                MERGE (q:Query {RunId: run.RunId, Text: row.Query})
+                CREATE (q)-[r:RANKS]->(p)
+                SET r.Clicks = row.Clicks, r.Impressions = row.Impressions, r.Ctr = row.Ctr, r.Position = row.Position
+            }
+            """).WithParams(new { scope.RunId, scope.Site, scope.Environment, scope.CrawledAt }).WithParams(new { pages, queries })
+            .Return<long>("count(run)").ResultsAsync;
+        if (count.Single() != 1) throw new InvalidOperationException("No matching completed Neo4j crawl.");
     }
 
     public ValueTask DisposeAsync()
     {
-        _client.Dispose();
+        client.Dispose();
         return ValueTask.CompletedTask;
-    }
-
-    private async Task WriteLinksAsync(IReadOnlyList<LinkWriteRow> links, string label, CancellationToken cancellationToken)
-    {
-        foreach (var chunk in links.Chunk(200))
-        {
-            await _client.Cypher
-                .Unwind(chunk, "row")
-                .Match("(a:Page {Url: row.From})")
-                .Merge($"(b:{label} {{Url: row.To}})")
-                .Merge("(a)-[r:LINKS]->(b)")
-                .Set("r.AnchorText = row.AnchorText, r.Nofollow = row.Nofollow, r.Region = row.Region, r.InRawHtml = row.InRawHtml, r.Count = row.Count, r.Weight = row.Weight")
-                .ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private static LinkWriteRow LinkRow(SnapshotLink link) => new()
-    {
-        From = link.From,
-        To = link.To,
-        AnchorText = link.AnchorText,
-        Nofollow = link.Nofollow,
-        Region = link.Region,
-        InRawHtml = link.InRawHtml,
-        Count = link.Count,
-        Weight = link.Weight
-    };
-
-    private sealed class LinkWriteRow
-    {
-        public string From { get; set; } = "";
-
-        public string To { get; set; } = "";
-
-        public string AnchorText { get; set; } = "";
-
-        public bool Nofollow { get; set; }
-
-        public string Region { get; set; } = "";
-
-        public bool InRawHtml { get; set; }
-
-        public int Count { get; set; }
-
-        public double Weight { get; set; }
-    }
-
-    private async Task TryDropAsync(string name, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await _client.Cypher.Call($"gds.graph.drop('{name}')").ExecuteWithoutResultsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // The projection is absent on a clean database.
-        }
-    }
-
-    private sealed class ScoreRow
-    {
-        public string Url { get; set; } = "";
-
-        public double PageRank { get; set; }
-
-        public double IndexablePageRank { get; set; }
     }
 }

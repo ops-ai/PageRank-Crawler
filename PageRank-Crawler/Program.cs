@@ -42,8 +42,26 @@ public static class Program
         var logger = loggerFactory.CreateLogger("PageRank");
         try
         {
+            if (args[0] == "benchmark")
+            {
+                Benchmark.BenchmarkCommand.Run(args[1..], cancellationToken);
+                return 0;
+            }
+
             if (args[0] == "serp")
                 return await Serp.SerpCommand.RunAsync(args[1..], cancellationToken).ConfigureAwait(false);
+
+            if (args[0] == "authority")
+            {
+                AuthorityCommand.Run(args[1..], cancellationToken);
+                return 0;
+            }
+
+            if (args[0] == "authority-history")
+            {
+                AuthorityHistoryCommand.Run(args[1..], cancellationToken);
+                return 0;
+            }
 
             var config = ConfigLoader.Load();
             if (args[0].StartsWith("http://", StringComparison.OrdinalIgnoreCase) || args[0].StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -69,9 +87,9 @@ public static class Program
                     DiffCommand.Run(config, logger, args.Skip(1).ToArray());
                     return 0;
                 case "whatif":
-                    if (args.Length < 2)
-                        throw new InvalidOperationException("whatif needs a CSV file of link edits.");
-                    WhatIfCommand.Run(config, logger, args[1]);
+                    if (args.Length != 2 && args is not [_, _, "--snapshot", _])
+                        throw new InvalidOperationException("Use whatif edits.csv or whatif reviewed.xlsx --snapshot snapshot.json.");
+                    WhatIfCommand.Run(config, logger, args[1], args.Length == 4 ? args[3] : null);
                     return 0;
                 default:
                     PrintHelp();
@@ -106,13 +124,18 @@ public static class Program
               gsc             Import Search Console and join it to the latest crawl
               gsc --csv <dir> Same, from the CSV files of a Search Console export
               report <snapshot.json> <output.xlsx>  Rebuild a workbook offline from a saved crawl
+              authority <snapshot.json> <new.xlsx> [--observations <file.json>]  Compare internal authority offline
+              authority-history <manifest.json> <history.json>  Replay dated authority comparisons offline
               serp plan <config.json>                     Preview mobile organic search count offline
               serp collect <config.json> <dir> --budget <0-40>  Use SerpApi and fetch public landing pages
               serp replay <dir> [snapshot.json]           Rebuild comparison offline
+              benchmark <manifest.json> <new-report.json>   Evaluate earlier suggestions against later crawls offline
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
-              whatif <file>   Recompute indexable PageRank after link edits in a CSV
+              whatif <edits.csv|reviewed.xlsx> [--snapshot <file>]   Estimate local link effects
 
             Workbook options for crawl, <url>, gsc and report:
+              --profile quick|standard|full          Quick technical summary, standard audit or full audit with link simulations.
+                                                     Overrides Crawl:AnalysisProfile (default full).
               --search-plan <file>                   Brand terms, query targets, redirects and priority store URLs.
               --baseline <snapshot.json>             Compare a launch candidate with a separate production crawl.
               --locations off|cities|neighborhoods   Choose location planning for this run.

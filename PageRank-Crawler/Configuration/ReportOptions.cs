@@ -2,11 +2,12 @@ using System.Globalization;
 
 namespace PageRank_Crawler.Configuration;
 
+internal enum AnalysisProfile { Full, Standard, Quick }
 internal enum LocationMode { Off, Cities, Neighborhoods }
 
 internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null, string? Csv = null,
     string? KeywordFile = null, double? Radius = null, int? LocationCount = null, bool Refresh = false,
-    string? Cache = null, string? SearchPlan = null, string? Baseline = null)
+    string? Cache = null, string? SearchPlan = null, string? Baseline = null, AnalysisProfile Profile = AnalysisProfile.Full)
 {
     public static ReportOptions Parse(CrawlConfig config, string[] args, bool allowCsv = false)
     {
@@ -14,7 +15,7 @@ internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null
         for (var i = 0; i < args.Length; i++)
         {
             var flag = args[i];
-            if (flag is not ("--locations" or "--neighborhoods" or "--keywords" or "--discovery-radius"
+            if (flag is not ("--profile" or "--locations" or "--neighborhoods" or "--keywords" or "--discovery-radius"
                     or "--locations-per-area" or "--refresh-geography" or "--search-plan" or "--baseline") && !(allowCsv && flag == "--csv"))
                 throw new ArgumentException($"Unknown report option {flag}.");
             var value = "";
@@ -27,6 +28,13 @@ internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null
             if (!flags.TryAdd(flag, value)) throw new ArgumentException($"Specify {flag} only once.");
         }
 
+        var profile = (flags.GetValueOrDefault("--profile") ?? config.AnalysisProfile)?.Trim().ToLowerInvariant() switch
+        {
+            null or "full" => AnalysisProfile.Full,
+            "standard" => AnalysisProfile.Standard,
+            "quick" => AnalysisProfile.Quick,
+            _ => throw new ArgumentException("Choose --profile quick, standard or full.")
+        };
         var file = flags.GetValueOrDefault("--neighborhoods");
         var selected = flags.GetValueOrDefault("--locations")
             ?? (file != null ? "neighborhoods" : config.LocationMode);
@@ -61,10 +69,11 @@ internal sealed record ReportOptions(LocationMode Mode, string? Inventory = null
         if (keywordPath != null && !File.Exists(keywordPath))
             throw new FileNotFoundException($"Keyword file not found: {keywordPath}", keywordPath);
         return new(mode, inventory, flags.GetValueOrDefault("--csv"), keywordPath, radius, count, refresh, config.GeographyCache,
-            flags.GetValueOrDefault("--search-plan"), flags.GetValueOrDefault("--baseline"));
+            flags.GetValueOrDefault("--search-plan"), flags.GetValueOrDefault("--baseline"), profile);
     }
 
-    public string ReplayFlags => $"--locations {Mode.ToString().ToLowerInvariant()}"
+    public string ReplayFlags => $"--profile {Profile.ToString().ToLowerInvariant()}"
+        + $" --locations {Mode.ToString().ToLowerInvariant()}"
         + (Inventory == null ? "" : $" --neighborhoods \"{Inventory}\"")
         + (Radius == null ? "" : FormattableString.Invariant($" --discovery-radius {Radius}"))
         + (LocationCount == null ? "" : $" --locations-per-area {LocationCount}")

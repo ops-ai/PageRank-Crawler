@@ -2,7 +2,7 @@ using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Analysis;
 
-public static class LinkSuggester
+public static partial class LinkSuggester
 {
     public static List<LinkSuggestion> Suggest(RunSnapshot snapshot, int limit = 300)
     {

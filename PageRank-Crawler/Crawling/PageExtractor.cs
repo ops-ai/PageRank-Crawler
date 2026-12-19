@@ -40,21 +40,24 @@ public sealed class ExtractedPage
     public List<string> ImgAlts { get; set; } = [];
 
     public List<ExtractedLink> Links { get; set; } = [];
+
+    // Both raw and browser extraction truncate this list before aggregation
+    // drops self-links and unsupported URLs.
+    internal bool LinkExtractionLimitReached => Links.Count >= PageExtractor.LinkExtractionLimit;
 }
 
 public static class PageExtractor
 {
+    internal const int LinkExtractionLimit = 2000;
     private static readonly Lazy<string> BrowserCollector = new(() =>
     {
         using var stream = typeof(PageExtractor).Assembly.GetManifestResourceStream(
             "PhaseTwoBrowser"
         )!;
         using var reader = new StreamReader(stream);
-        return BrowserTemplate.Replace(
-            "/* phase two */",
-            reader.ReadToEnd(),
-            StringComparison.Ordinal
-        );
+        return BrowserTemplate
+            .Replace("/* link cap */", LinkExtractionLimit.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Replace("/* phase two */", reader.ReadToEnd(), StringComparison.Ordinal);
     });
     public static string BrowserScript => BrowserCollector.Value;
     private const string BrowserTemplate = """
@@ -80,7 +83,7 @@ public static class PageExtractor
           };
           const h1 = clean((document.querySelector('h1') || {}).textContent);
           const headings = Array.from(document.querySelectorAll('h2,h3,h4,h5,h6')).map(h => clean(h.textContent)).filter(Boolean);
-          const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 2000).map(a => ({
+          const links = Array.from(document.querySelectorAll('a[href]')).slice(0, /* link cap */).map(a => ({
             href: a.href || '',
             text: clean(a.textContent).slice(0, 300),
             rel: a.getAttribute('rel') || '',
@@ -288,7 +291,7 @@ public static class PageExtractor
                 Region = Region(anchor)
             })
             .Where(link => link.Href.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || link.Href.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            .Take(2000)
+            .Take(LinkExtractionLimit)
             .ToList();
 
         return page;
@@ -312,7 +315,7 @@ public static class PageExtractor
             }
         }
 
-        var grouped = new Dictionary<string, SnapshotLink>(StringComparer.Ordinal);
+        var grouped = new Dictionary<(string Target, string Region, bool Nofollow), SnapshotLink>();
         foreach (var link in rendered.Links)
         {
             var target = normalizer.Normalize(link.Href, Safe(sourceUrl));
@@ -320,9 +323,10 @@ public static class PageExtractor
                 continue;
 
             var nofollow = pageNofollow || HasNofollow(link.Rel);
-            if (!grouped.TryGetValue(target, out var existing))
+            var key = (target, link.Region, nofollow);
+            if (!grouped.TryGetValue(key, out var existing))
             {
-                grouped[target] = new SnapshotLink
+                grouped[key] = new SnapshotLink
                 {
                     From = sourceUrl,
                     To = target,
@@ -338,19 +342,27 @@ public static class PageExtractor
             }
 
             existing.Count++;
-            existing.InRawHtml |= rawUrls.Contains(target);
-            existing.Nofollow &= nofollow;
-            if (RegionRank(link.Region) > RegionRank(existing.Region))
-            {
-                existing.Region = link.Region;
-                existing.Weight = RegionWeight(link.Region);
-            }
-
             if (!string.IsNullOrWhiteSpace(link.Text) && !existing.AnchorText.Contains(link.Text, StringComparison.OrdinalIgnoreCase))
                 existing.AnchorText = TrimAnchor(existing.AnchorText.Length == 0 ? link.Text : existing.AnchorText + " | " + link.Text);
         }
 
-        return grouped.Values.ToList();
+        // Preserve one vote per URL pair. A nofollow placement cannot lend its
+        // weight or region to a followed link elsewhere on the same page.
+        var result = new List<SnapshotLink>();
+        foreach (var group in grouped.Values.GroupBy(link => link.To, StringComparer.Ordinal))
+        {
+            var best = group.OrderBy(link => link.Nofollow).ThenByDescending(link => RegionRank(link.Region)).First();
+            if (group.Count() > 1)
+            {
+                best.Placements = group.Select(link => new LinkPlacement(
+                    link.Region, link.Nofollow, link.AnchorText, link.Count, link.Weight)).ToList();
+                best.Count = group.Sum(link => link.Count);
+                best.AnchorText = TrimAnchor(string.Join(" | ", group.Select(link => link.AnchorText)
+                    .Where(text => text.Length != 0).Distinct(StringComparer.OrdinalIgnoreCase)));
+            }
+            result.Add(best);
+        }
+        return result;
     }
 
     public static int CountWords(string? text)

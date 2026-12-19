@@ -11,6 +11,10 @@ public sealed class AppConfig
 
 public sealed class Neo4jConfig
 {
+    public bool Enabled { get; set; }
+
+    public string Environment { get; set; } = "default";
+
     public string Uri { get; set; } = "bolt://localhost:7687";
 
     public string User { get; set; } = "neo4j";
@@ -30,6 +34,7 @@ public sealed class CrawlConfig
 
     public bool CaptureAssetMetadata { get; set; }
     public Imports.ImportFiles Imports { get; set; } = new();
+    public string? AnalysisProfile { get; set; }
     public string? LocationMode { get; set; }
     public string? GeographyCache { get; set; }
     public string? NeighborhoodFile { get; set; }

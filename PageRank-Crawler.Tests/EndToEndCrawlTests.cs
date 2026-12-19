@@ -38,6 +38,10 @@ public class EndToEndCrawlTests
         var snapshot = new CrawlAnalyzer(configuration).Analyze(crawl, ["fixture topic"]);
 
         var root = snapshot.Pages.Single(p => p.Url == site.BaseUri.AbsoluteUri);
+        Assert.False(root.LinkExtractionLimitReached);
+        var capped = snapshot.Pages.Single(p => p.Url.EndsWith("/js-only"));
+        Assert.True(capped.LinkExtractionLimitReached);
+        Assert.Equal(0, capped.OutboundLinks);
         Assert.NotNull(root.Document?.Rendered);
         Assert.NotNull(root.Document?.Raw);
         var phaseTwo = root.Document.Rendered.Study;
@@ -286,7 +290,13 @@ public class EndToEndCrawlTests
                             """);
                         return;
                     case "/js-only":
-                        Html(response, Page("JS only", "JS only", "<p>Rendered target.</p>"));
+                        Html(response, Page("JS only", "JS only", """
+                            <p>Rendered target.</p>
+                            <script>
+                              document.body.insertAdjacentHTML('beforeend',
+                                '<a href="mailto:a@example.test"></a>'.repeat(2000) + '<a href="/beyond-limit">Lost</a>');
+                            </script>
+                            """));
                         return;
                     case "/dup-a":
                     case "/dup-b":

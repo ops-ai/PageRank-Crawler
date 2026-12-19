@@ -94,6 +94,22 @@ public static class ExcelReport
         using var stream = new FileStream(path, FileMode.CreateNew);
         using var package = new ExcelPackage(stream);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
+        if (inputs.Search.Profile == AnalysisProfile.Quick)
+        {
+            var overview = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
+            Add(package, "Page Stats", snapshot.Pages.Select(p => new
+            {
+                p.Url, p.StatusCode, p.FinalUrl, p.Indexable, p.IndexableReason, p.Canonical,
+                p.RobotsAllowed, p.InSitemap, p.ClickDepth, p.InboundLinks, p.OutboundLinks,
+                PageRank = PageRankSheet.Raw(p), IndexablePageRank = PageRankSheet.Indexable(p),
+                p.Title, p.Error, p.GscOnly, Performance = PerformanceStatus(p),
+                Clicks = PerformanceValue(p, p.Clicks), Impressions = PerformanceValue(p, p.Impressions)
+            }), limit: limit);
+            Add(package, "Issue Detail", snapshot.Issues.Select(i => new { i.Code, i.Url, i.Detail, i.Priority }),
+                "No source issues were recorded.", limit);
+            Finish(overview, []);
+            return;
+        }
 
         var findings = FindingBuilder.Build(snapshot);
         // Even without planning tabs, link repairs must respect known closures and conflicting identities.
@@ -103,8 +119,11 @@ public static class ExcelReport
         var signals = NegativeSignalSheet.Build(ranked, historyRows, limit);
         var destinations = ActionSheets.Write(package, ranked, limit, signals);
         PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
+        TopicSheets.Write(package, snapshot, limit);
+        RouteSheets.Write(package, snapshot, inputs.Search, sites, limit);
         NegativeSignalSheet.Write(package, signals, destinations, limit);
         SearchSheets.Write(package, snapshot, inputs.Search, sites, limit);
+        DemandSheets.Write(package, snapshot, inputs.Search, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
         if (inputs.Mode == LocationMode.Cities)
             CitySheets.Write(package, snapshot, sites, limit);
@@ -201,10 +220,15 @@ public static class ExcelReport
         }
 
         ReferenceSheets.Write(package, snapshot);
-        AddSummary(summary, snapshot, issues.Where(i => i.ID == null).CountBy(i => i.Code).ToDictionary(), inputs);
-        ContinueLongText(package, limit);
-        WorkbookNavigation.Contents(summary, package.Workbook.Worksheets);
-        package.Save();
+        Finish(summary, issues.Where(i => i.ID == null).CountBy(i => i.Code).ToDictionary());
+
+        void Finish(ExcelWorksheet sheet, Dictionary<string, int> unmeasured)
+        {
+            AddSummary(sheet, snapshot, unmeasured, inputs);
+            ContinueLongText(package, limit);
+            WorkbookNavigation.Contents(sheet, package.Workbook.Worksheets);
+            package.Save();
+        }
     }
 
     public static void WriteDiff(DiffResult diff, string path)
@@ -294,6 +318,50 @@ public static class ExcelReport
 
         var crawled = snapshot.Pages.Where(page => !page.GscOnly).ToList();
         var fetched = crawled.Where(page => page.StatusCode > 0).ToList();
+        void CrawlCounts()
+        {
+            Line("Crawled", snapshot.CrawledAt == default ? "Unknown" : snapshot.CrawledAt.ToString("O"));
+            Line("Start URL", snapshot.StartUrl);
+            Line("URLs fetched", fetched.Count);
+            Line("Returned a page (200)", fetched.Count(page => page.StatusCode == 200));
+            Line("Indexable pages", crawled.Count(page => page.Indexable));
+            Line("Marked noindex", crawled.Count(page => page.IndexableReason == "noindex"));
+            Line("Canonical points to another URL", crawled.Count(page => page.IndexableReason == "canonicalized"));
+            Line("Redirects", fetched.Count(page => page.StatusCode is >= 300 and < 400));
+            foreach (var group in fetched.Where(p => p.StatusCode >= 400).GroupBy(p => p.StatusCode).OrderBy(g => g.Key))
+                Line($"HTTP {group.Key}", group.Count());
+            Line("Errors (4xx and 5xx)", fetched.Count(page => page.StatusCode >= 400));
+            Line("Blocked by robots.txt", crawled.Count(page => !page.RobotsAllowed));
+            Line("URLs in the sitemap", crawled.Count(page => page.InSitemap));
+            Line("Indexable pages missing from the sitemap", crawled.Count(page => page.Indexable && !page.InSitemap));
+        }
+
+        Heading("Workbook scope");
+        Line("Analysis profile", inputs.Search.Profile.ToString().ToLowerInvariant());
+        if (inputs.Search.Profile == AnalysisProfile.Quick)
+        {
+            Note("Page Stats shows technical checks, saved graph scores and available search metrics. Issue Detail lists raw observations. Verify coverage before acting on priorities.");
+            Note("Skipped finding review and history, topic analysis, search and location planning, link recommendations, simulations and detailed evidence sheets. Replay with --profile full for the complete audit.");
+            Line("Location input mode", inputs.Mode.ToString());
+            if (inputs.DiscoveryNote.Length > 0) Note(inputs.DiscoveryNote);
+            Line("Input keywords", snapshot.Keywords.Count);
+            Line("Original issue rows", snapshot.Issues.Count);
+            Heading("Crawl");
+            CrawlCounts();
+            Heading("Search Console");
+            if (snapshot.GscImported)
+            {
+                Line("Source", snapshot.Gsc is { Source.Length: > 0 } source ? source.Source : "Unknown");
+                if (snapshot.Gsc is { StartDate.Length: > 0 } import)
+                    Line("Period", $"{import.StartDate} to {import.EndDate}");
+                Note("Blank metrics are unmeasured. GscOnly marks URLs that Search Console reported but the crawl did not reach. Crawl counts exclude these URLs.");
+            }
+            else Note("Not imported.");
+            return;
+        }
+        Note(inputs.Search.Profile == AnalysisProfile.Standard
+            ? "Includes the audit, finding history and topic analysis. Skipped Link Opportunities and Authority Simulation."
+            : "Includes the audit, finding history, topic analysis, Link Opportunities and Authority Simulation.");
         Heading("Crawl");
         if (snapshot.EvidenceVersion != null)
         {
@@ -343,20 +411,7 @@ public static class ExcelReport
         if (snapshot.OptionalImports == null) Note("Optional import coverage is unavailable for this snapshot.");
         if (snapshot.GscImported)
             Line("Breakdown / query coverage rows (first 10,000 of each in workbook)", $"{snapshot.SearchBreakdowns.Count} / {snapshot.QueryCoverage.Count}");
-        Line("Crawled", snapshot.CrawledAt == default ? "Unknown" : snapshot.CrawledAt.ToString("O"));
-        Line("Start URL", snapshot.StartUrl);
-        Line("URLs fetched", fetched.Count);
-        Line("Returned a page (200)", fetched.Count(page => page.StatusCode == 200));
-        Line("Indexable pages", crawled.Count(page => page.Indexable));
-        Line("Marked noindex", crawled.Count(page => page.IndexableReason == "noindex"));
-        Line("Canonical points to another URL", crawled.Count(page => page.IndexableReason == "canonicalized"));
-        Line("Redirects", fetched.Count(page => page.StatusCode is >= 300 and < 400));
-        foreach (var group in fetched.Where(p => p.StatusCode >= 400).GroupBy(p => p.StatusCode).OrderBy(g => g.Key))
-            Line($"HTTP {group.Key}", group.Count());
-        Line("Errors (4xx and 5xx)", fetched.Count(page => page.StatusCode >= 400));
-        Line("Blocked by robots.txt", crawled.Count(page => !page.RobotsAllowed));
-        Line("URLs in the sitemap", crawled.Count(page => page.InSitemap));
-        Line("Indexable pages missing from the sitemap", crawled.Count(page => page.Indexable && !page.InSitemap));
+        CrawlCounts();
         row++;
 
         Heading("Search Console");
