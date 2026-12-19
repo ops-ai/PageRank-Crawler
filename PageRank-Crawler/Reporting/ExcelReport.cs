@@ -103,6 +103,7 @@ public static class ExcelReport
         var signals = NegativeSignalSheet.Build(ranked, historyRows, limit);
         var destinations = ActionSheets.Write(package, ranked, limit, signals);
         PageRankSheet.Write(package, snapshot.Pages, ranked, limit);
+        TopicSheets.Write(package, snapshot, limit);
         NegativeSignalSheet.Write(package, signals, destinations, limit);
         SearchSheets.Write(package, snapshot, inputs.Search, sites, limit);
         var summary = package.Workbook.Worksheets[WorkbookNavigation.Summary];
