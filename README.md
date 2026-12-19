@@ -1,6 +1,6 @@
 # PageRank-Crawler
 
-See [How PageRank-Crawler works](docs/calculations.md) for the commands, scoring formulas, graph analysis and examples of how to interpret the reports.
+[Getting Started](#prerequisites-mac) · [**Calculations**](docs/calculations.md) · [Graph Analysis](docs/topic-clusters.md) · [Search Console](#search-console)
 
 PageRank-Crawler fetches raw HTML and renders pages in mobile Chrome using a Googlebot Smartphone user agent by default. It estimates indexability, models internal PageRank, identifies keyword targets and compares them with Search Console observations.
 
