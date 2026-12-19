@@ -68,3 +68,62 @@ Use a JSON array with camelCase keys. This example assumes the saved graph was c
 - For a ranking change, supply all five baseline and edit fields shown above plus later position. Baseline and outcome must have equal durations. End the baseline before crawl day, then document an edit strictly after the crawl and before the outcome. Compare the same query and filters. Improvement is baseline minus later position, so 8.1 to 5.2 yields +2.9. Both positions must fit the same numeric range. To preserve ties in the workbook and comparisons, subtract in decimal arithmetic and round the change to six decimal places, with midpoints rounded away from zero. The change comparison also groups by baseline dates and edit day.
 
 **Calibration** reports descriptive Spearman correlations by exact period, market, device, query and cohort for each model and metric. Every model uses the same eligible observations within a comparison. Average ranks are recomputed on that sample. Positive values indicate stronger authority aligned with larger counts, true indicators, higher relevance, lower position or greater improvement. Check submitted and matched rows, missing metric counts, sample size and ties (sample minus distinct values). Coverage is sample divided by all eligible pages in the graph, even for a narrow cohort. Fewer than three pairs or a constant variable leaves correlation blank with a reason. Small groups, overlapping periods, confounding, repeated tests and selective coverage can all mislead. Evaluate again on later independent windows and other sites before drawing conclusions. The report neither selects a model nor estimates causal lift.
+
+## Schedule calibration history
+
+Use `authority-history` to compare repeated observation windows across saved crawls. The command runs offline. Your export process supplies the snapshots, observations and manifest. It does not collect new measurements, install a scheduler, access accounts or change the default model.
+
+### Prepare an append-only manifest
+
+Save a version 1 JSON file such as `/srv/calibration/manifest.json`. Start with one pair or backfill several together. Each pair points to a dated snapshot with `pages` and `links` arrays and a nonempty [observations array](#optional-observations). Relative paths resolve from the manifest directory. Use immutable files in a private directory outside source control. Avoid mutable aliases like `latest.json`.
+
+```json
+{
+  "version": 1,
+  "pairs": [
+    {
+      "id": "shops-june",
+      "snapshot": "2026-06-01/snapshot.json",
+      "observations": "exports/2026-06-08-through-14.json",
+      "environment": "production"
+    },
+    {
+      "id": "shops-july",
+      "snapshot": "2026-07-01/snapshot.json",
+      "observations": "exports/2026-07-08-through-14.json",
+      "environment": "production"
+    }
+  ]
+}
+```
+
+* Keep each ID unique and stable. For new observations write new files first, append a pair to the end and publish the manifest by renaming a completed file into place. A new window may reuse an unchanged snapshot. Keep all previous pairs and inputs, including original path spellings and byte content.
+* Use snapshot timestamps with explicit UTC offsets. The standalone timing rules apply. Every outcome must also end before today's UTC date. Short or overlapping windows may be misleading. Confirm full crawl completion, export freshness and comparable filters externally.
+* The snapshot's `graphEnvironment`, when present, must match any supplied environment exactly. For older snapshots specify the environment explicitly if multiple environments share an origin. It defaults to `default` when neither file supplies a label. Labels are case-sensitive. A given origin, environment and crawl instant must identify one snapshot.
+* Keep an entire observation group together in one file. Each origin, environment, start and end date, market, device, query and cohort combination may occur in only one pair. For the same dimensions a URL may belong to only one cohort. Choose one crawl for each outcome window before looking at results.
+
+### Run and retry
+
+Run from the repo root with the output directory already present. The first invocation creates the history.
+
+```bash
+dotnet run -c Release --project PageRank-Crawler -- authority-history /srv/calibration/manifest.json /srv/calibration/history.json
+```
+
+For example, a cron entry can replay every Monday at 06:15 in the scheduler's time zone using a prebuilt copy. Adjust the paths and run after the exporter has published the new manifest.
+
+```cron
+15 6 * * 1 /usr/bin/dotnet /opt/crawler/PageRank-Crawler.dll authority-history /srv/calibration/manifest.json /srv/calibration/history.json
+```
+
+Each run replays **all** listed pairs, so budget for increasing runtime and memory. The command verifies the previous history byte for byte before adding anything. An unchanged run leaves the file untouched and prints `0 added`. Monitor both nonzero exits and unexpectedly stale exports. A scheduled success alone cannot establish freshness.
+
+Use a local filesystem supporting exclusive file access and same-directory atomic replacement. Reserve the output and its adjacent `.lock` file for this command. Leave the lock file in place between runs. The command releases its exclusive handle on exit. A failed or cancelled batch before publication leaves the previous history intact. A hard interruption may leave a uniquely named `.tmp` file, which the next run ignores. Retry with the same command after fixing the issue. If a previous input changed, the history was edited or the model or serialization changed, restore the original files and runtime or replay into a **new** destination. Keep independent backups. The hashes support reproducibility and cannot authenticate a source or detect coordinated replacement of all files.
+
+### Inspect a trend
+
+In the formatted JSON, `pairs` records paths, SHA-256 hashes of the exact file bytes, origin, environment, crawl timestamp, UTC cutoff, window counts and exclusions. Noindex previews and graphs without eligible pages contribute no comparison points.
+
+Find the same site, environment, market, device, query, cohort, window length and metric in `trends` for each of Equal, Placement, Discounted and Main. Read each series' `points` by date and follow `pairId` back to the inputs. Each point uses the standalone calculation for its exact period, including separate baseline and edit dates for position improvement. Correlations are never pooled across periods. A null `spearman` has a reason in `status`.
+
+Compare counts, ties, coverage and `sampleUrlsSha256` before interpreting changes. That hash covers the ordinally sorted URLs with both measurements for that metric, encoded as a compact UTF-8 JSON array by System.Text.Json. A changed hash means the contributing URLs changed even if sample size stayed constant. A change in correlation may also reflect selection, changing demand or other confounders. Investigate with the single-crawl workbook. Treat trends as descriptive evidence only.
