@@ -1,6 +1,8 @@
 # PageRank-Crawler
 
-Crawls a site the way Googlebot Smartphone fetches and renders it, then reports how Google is likely to interpret that crawl: which URLs are indexable, where PageRank actually flows, which keywords have a clear target page, and how that compares with Search Console.
+[How the crawler works and how to read its calculations](docs/calculations.md) covers capture, scoring, report interpretation, graph analysis and version-specific storage behavior. Check the Neo4j warning before crawling.
+
+PageRank-Crawler fetches raw HTML and renders pages in mobile Chrome using a Googlebot Smartphone user agent by default. It estimates indexability, models internal PageRank, identifies keyword targets and compares them with Search Console observations.
 
 The latest crawl is stored in Neo4j. Each run also writes an Excel report and a snapshot under `runs/` so later crawls can be compared.
 
@@ -198,7 +200,7 @@ Share the property with a service account, then set:
 
 `SiteUrl` is the property string from Search Console (`https://www.example.com/` or `sc-domain:example.com`). `gsc` requests two adjacent windows of finalized web data, each 28 days by default. It uses the most recent final property date in the last week, with a flagged fallback ending three days ago in Pacific time. It inspects the top pages by indexable PageRank, up to `InspectionLimit`. Inspection stops if Google returns 429.
 
-The workbook then adds **GSC Pages**, **GSC Queries**, and **Opportunities**: high PageRank with few impressions, queries sitting in positions 8-20, pages we consider indexable that Google has not indexed, canonicals Google disagrees with, queries missing from `keywords.txt`, and URLs Google already ranks that this crawl never reached.
+The workbook adds **GSC Pages**, **GSC Queries** and **Opportunities**. By default, striking-distance queries have at least 20 impressions and an average position greater than 1 and at most 20. Other checks cover high PageRank with few impressions, indexing and canonical disagreements, missing keywords and search URLs the crawl missed.
 
 ### From a CSV export
 
