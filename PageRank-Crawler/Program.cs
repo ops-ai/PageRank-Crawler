@@ -42,6 +42,12 @@ public static class Program
         var logger = loggerFactory.CreateLogger("PageRank");
         try
         {
+            if (args[0] == "benchmark")
+            {
+                Benchmark.BenchmarkCommand.Run(args[1..], cancellationToken);
+                return 0;
+            }
+
             if (args[0] == "serp")
                 return await Serp.SerpCommand.RunAsync(args[1..], cancellationToken).ConfigureAwait(false);
 
@@ -109,6 +115,7 @@ public static class Program
               serp plan <config.json>                     Preview mobile organic search count offline
               serp collect <config.json> <dir> --budget <0-40>  Use SerpApi and fetch public landing pages
               serp replay <dir> [snapshot.json]           Rebuild comparison offline
+              benchmark <manifest.json> <new-report.json>   Evaluate earlier suggestions against later crawls offline
               diff [host]     Compare the two latest crawls, or pass two snapshot.json paths
               whatif <edits.csv|reviewed.xlsx> [--snapshot <file>]   Estimate local link effects
 

@@ -105,6 +105,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
             XRobotsTag = source.XRobotsTag,
             WordCount = source.WordCount,
             RawWordCount = source.RawWordCount,
+            LinkExtractionLimitReached = source.LinkExtractionLimitReached,
             RenderedOnlyLinks = source.RenderedOnlyLinks,
             RenderedOnlyLinkSample = source.RenderedOnlyLinkSample,
             JsonLdTypes = string.Join(", ", source.JsonLdTypes),

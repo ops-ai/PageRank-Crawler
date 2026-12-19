@@ -106,6 +106,8 @@ public sealed class PageSnapshot
 
     public int RawWordCount { get; set; }
 
+    public bool? LinkExtractionLimitReached { get; set; }
+
     public int RenderedOnlyLinks { get; set; }
 
     public string RenderedOnlyLinkSample { get; set; } = "";
@@ -374,6 +376,8 @@ public sealed class SnapshotPage
     public int WordCount { get; set; }
 
     public int RawWordCount { get; set; }
+
+    public bool? LinkExtractionLimitReached { get; set; }
 
     public int RenderedOnlyLinks { get; set; }
 
