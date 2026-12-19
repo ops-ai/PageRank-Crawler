@@ -56,7 +56,7 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
     }
 
     public static void ApplyScores(RunSnapshot snapshot, IReadOnlyDictionary<string, (double PageRank, double IndexablePageRank)> scores,
-        IReadOnlyCollection<string> keywords, bool rawPageRankComputed = true)
+        IReadOnlyCollection<string> keywords, bool rawPageRankComputed = true, bool weightedPageRankComputed = true)
     {
         foreach (var page in snapshot.Pages)
         {
@@ -65,9 +65,8 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
 
             page.PageRank = score.PageRank;
             page.IndexablePageRank = score.IndexablePageRank;
-            // With no LINKS, Neo4j returns the local raw score it was given.
             if (rawPageRankComputed) page.PageRankSource = "Neo4j";
-            if (page.Indexable) page.IndexablePageRankSource = "Neo4j";
+            if (page.Indexable && weightedPageRankComputed) page.IndexablePageRankSource = "Neo4j";
         }
 
         IssueDetector.RefreshRankIssues(snapshot, keywords);

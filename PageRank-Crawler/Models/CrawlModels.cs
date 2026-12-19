@@ -9,6 +9,8 @@ public sealed class RedirectHop
     public int StatusCode { get; set; }
 }
 
+public sealed record LinkPlacement(string Region, bool Nofollow, string AnchorText, int Count, double Weight);
+
 public sealed class SnapshotLink
 {
     public string From { get; set; } = "";
@@ -28,6 +30,27 @@ public sealed class SnapshotLink
     public int Count { get; set; } = 1;
 
     public double Weight { get; set; } = 1;
+
+    // Only ambiguous edges need the breakdown. Older snapshots contain just the aggregate.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<LinkPlacement>? Placements { get; set; }
+
+    public IEnumerable<SnapshotLink> ByRegion()
+    {
+        if (Placements is not { Count: > 0 })
+        {
+            yield return this;
+            yield break;
+        }
+
+        foreach (var part in Placements)
+            yield return new SnapshotLink
+            {
+                From = From, To = To, External = External, InRawHtml = InRawHtml,
+                Region = part.Region, Nofollow = part.Nofollow, AnchorText = part.AnchorText,
+                Count = part.Count, Weight = part.Weight
+            };
+    }
 }
 
 public sealed class PageSnapshot
@@ -406,6 +429,12 @@ public sealed class SnapshotPage
 
 public sealed class RunSnapshot
 {
+    public string? GraphRunId { get; set; }
+    public string? GraphEnvironment { get; set; }
+    public string? GraphStatus { get; set; }
+    public string? GdsEditorialLouvainStatus { get; set; }
+    public Dictionary<string, long>? GdsEditorialLouvain { get; set; }
+
     public Visibility.VisibilityReport? Visibility { get; set; }
     public Imports.ImportEvidence? OptionalImports { get; set; }
     public string? PhaseTwoVersion { get; set; }

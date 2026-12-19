@@ -11,6 +11,10 @@ public sealed class AppConfig
 
 public sealed class Neo4jConfig
 {
+    public bool Enabled { get; set; }
+
+    public string Environment { get; set; } = "default";
+
     public string Uri { get; set; } = "bolt://localhost:7687";
 
     public string User { get; set; } = "neo4j";

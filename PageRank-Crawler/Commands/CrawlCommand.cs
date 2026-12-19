@@ -65,23 +65,44 @@ public static class CrawlCommand
             }
         }
 
-        try
+        snapshot.GraphRunId = Guid.NewGuid().ToString("N");
+        snapshot.GraphEnvironment = config.Neo4j.Environment.Trim();
+        snapshot.GraphStatus = config.Neo4j.Enabled ? "Unconfirmed" : "Disabled";
+        var graph = await TryPublishGraphAsync(config.Neo4j, snapshot, logger, cancellationToken);
+        if (graph != null)
         {
-            await using var store = await Neo4jGraphStore.ConnectAsync(config.Neo4j, cancellationToken).ConfigureAwait(false);
-            await store.ReplaceAsync(snapshot, keywords, cancellationToken).ConfigureAwait(false);
-            var scores = await store.RunPageRankAsync(cancellationToken).ConfigureAwait(false);
-            CrawlAnalyzer.ApplyScores(snapshot, scores, keywords, store.RawPageRankComputed);
-            logger.LogInformation("Wrote the crawl to Neo4j");
+            snapshot.GraphStatus = "Complete";
+            snapshot.GdsEditorialLouvainStatus = graph.LouvainStatus;
+            snapshot.GdsEditorialLouvain = graph.Communities;
+            var scores = graph.Scores;
+            if (scores is { Raw: true } or { Weighted: true })
+                CrawlAnalyzer.ApplyScores(snapshot, scores.Values, keywords, scores.Raw, scores.Weighted);
+            logger.LogInformation("Stored Neo4j crawl {RunId} in {Environment}", snapshot.GraphRunId, snapshot.GraphEnvironment);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            logger.LogError(ex, "Neo4j was not updated. Continuing with local scores.");
-        }
+        cancellationToken.ThrowIfCancellationRequested();
 
         await ReportPublisher.SaveAndPublishAsync(snapshot, RunsRoot(config), runDirectory,
             report, logger, cancellationToken).ConfigureAwait(false);
         foreach (var group in snapshot.Issues.GroupBy(issue => issue.Code).OrderByDescending(group => group.Count()))
             logger.LogInformation("{Count} {Code}", group.Count(), group.Key);
+    }
+
+    internal static async Task<PublishedGraph?> TryPublishGraphAsync(Neo4jConfig config, RunSnapshot snapshot,
+        ILogger logger, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!config.Enabled) return null;
+        try
+        {
+            await using var store = await Neo4jGraphStore.ConnectAsync(config, cancellationToken);
+            return await store.PublishAsync(snapshot, config, logger, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError("Neo4j run {RunId} could not be confirmed ({Failure}). Continuing with the local snapshot.",
+                snapshot.GraphRunId, ex.GetType().Name);
+            return null;
+        }
     }
 
     public static string RunsRoot(AppConfig config)

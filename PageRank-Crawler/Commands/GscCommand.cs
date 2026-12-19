@@ -20,6 +20,8 @@ public static class GscCommand
             ?? throw new InvalidOperationException("No crawl snapshot was found. Run a crawl before importing Search Console data.");
 
         var snapshot = RunSnapshotStore.Load(latest);
+        if (snapshot.GraphEnvironment != null && snapshot.GraphEnvironment != config.Neo4j.Environment.Trim())
+            throw new InvalidOperationException("Latest snapshot belongs to a different environment. Select the matching runs directory and Neo4j environment.");
         var original = ReportPublisher.Version(snapshot);
         var keywords = report.KeywordFile == null && snapshot.Keywords.Count > 0
             ? snapshot.Keywords : CrawlCommand.LoadKeywords(config, logger, report.KeywordFile);
@@ -46,19 +48,26 @@ public static class GscCommand
         using (var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(1000, config.Crawl.NavigationTimeoutMs)) })
             await UnreachedUrlChecker.CheckAsync(snapshot, http, config.Crawl.UserAgent, logger, cancellationToken).ConfigureAwait(false);
 
-        try
-        {
-            await using var store = await Neo4jGraphStore.ConnectAsync(config.Neo4j, cancellationToken).ConfigureAwait(false);
-            await store.UpdateGscAsync(snapshot, cancellationToken).ConfigureAwait(false);
-            logger.LogInformation("Wrote Search Console metrics to Neo4j");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            logger.LogError(ex, "Neo4j was not updated with Search Console metrics.");
-        }
-
         var runDirectory = Path.GetDirectoryName(latest) ?? CrawlCommand.RunsRoot(config);
         await ReportPublisher.SaveAndPublishAsync(snapshot, CrawlCommand.RunsRoot(config), runDirectory,
             report, logger, cancellationToken, original).ConfigureAwait(false);
+
+        if (!config.Neo4j.Enabled) return;
+        if (snapshot.GraphStatus != "Complete")
+        {
+            logger.LogWarning("Skipping Neo4j search import. This snapshot has no completed graph in the selected environment.");
+            return;
+        }
+        try
+        {
+            await using var store = await Neo4jGraphStore.ConnectAsync(config.Neo4j, cancellationToken);
+            await store.UpdateGscAsync(snapshot, config.Neo4j, cancellationToken);
+            logger.LogInformation("Wrote Search Console metrics to Neo4j crawl {RunId}", snapshot.GraphRunId);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError("Could not confirm Search Console metrics for graph {RunId} ({Failure}). Local import saved.",
+                snapshot.GraphRunId, ex.GetType().Name);
+        }
     }
 }
