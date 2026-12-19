@@ -49,6 +49,57 @@ public sealed class ReportPublisherTests : IDisposable
     }
 
     [Fact]
+    public async Task Quick_profile_preserves_crawl_and_csv_evidence_for_a_full_replay()
+    {
+        var config = Config;
+        config.Crawl.AnalysisProfile = "quick";
+        var run = Run();
+        run.Keywords = ["Login"];
+        run.Links.Add(new() { From = run.Pages[0].Url, To = run.Pages[1].Url, Region = "main", AnchorText = "Login" });
+        run.Pages[0].PageRank = 0.25;
+        var version = ReportPublisher.Version(run);
+        var options = ReportOptions.Parse(config.Crawl, []);
+        await ReportPublisher.SaveAndPublishAsync(run, _root.FullName, Folder(First), options, NullLogger.Instance, default);
+        Assert.Equal(version, ReportPublisher.Version(RunSnapshotStore.Load(Capture(First))));
+        Assert.Equal(File.ReadAllBytes(Current), File.ReadAllBytes(Archive(First)));
+        using (var book = new ExcelPackage(new FileInfo(Current)))
+        {
+            var sheets = book.Workbook.Worksheets;
+            Assert.Equal(new[] { "Crawl Summary", "Page Stats", "Issue Detail" }, sheets.Select(s => s.Name));
+            Assert.Equal(run.Issues.Count + 1, sheets["Issue Detail"].Dimension.End.Row);
+            Assert.Contains(sheets["Crawl Summary"].Cells, c => c.Text.Contains("Skipped finding review"));
+        }
+
+        File.WriteAllText(Path.Combine(_root.FullName, "Pages.csv"),
+            $"Top pages,Clicks,Impressions,CTR,Position\n{run.Pages[0].Url},17,100,17%,3\n");
+        config.Crawl.AnalysisProfile = "full";
+        await GscCommand.RunAsync(config, NullLogger.Instance, ["--csv", _root.FullName, "--profile", "quick"], default);
+        Assert.Equal(File.ReadAllBytes(Current), File.ReadAllBytes(Archive(First)));
+        using (var book = new ExcelPackage(new FileInfo(Current)))
+        {
+            var sheets = book.Workbook.Worksheets;
+            Assert.Null(sheets["Finding History"]);
+            var pages = sheets["Page Stats"];
+            var clicks = pages.Cells.Single(c => c.Text == "Clicks").Start.Column;
+            Assert.Equal("17", pages.Cells[2, clicks].Text);
+            Assert.Empty(pages.Cells[3, clicks].Text);
+        }
+
+        var refreshed = RunSnapshotStore.Load(Capture(First));
+        Assert.True(refreshed.GscImported);
+        Assert.Equal("Login", Assert.Single(refreshed.Links).AnchorText);
+        Assert.Equal("Login", Assert.Single(refreshed.Keywords));
+        var saved = File.ReadAllBytes(Capture(First));
+        var replay = Path.Combine(_root.FullName, "replay.xlsx");
+        config.Crawl.AnalysisProfile = "quick";
+        ReportCommand.Run(config, [Capture(First), replay, "--profile", "FULL", "--locations", "off"]);
+        Assert.Equal(saved, File.ReadAllBytes(Capture(First)));
+        using var full = new ExcelPackage(new FileInfo(replay));
+        foreach (var name in new[] { "Link Detail", "GSC Pages", "Topic Clusters", "Link Opportunities", "Authority Simulation" })
+            Assert.NotNull(full.Workbook.Worksheets[name]);
+    }
+
+    [Fact]
     public async Task Crawl_and_Gsc_refresh_publish_matching_copies()
     {
         await Save(Run(), First);

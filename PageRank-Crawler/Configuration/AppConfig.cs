@@ -30,6 +30,7 @@ public sealed class CrawlConfig
 
     public bool CaptureAssetMetadata { get; set; }
     public Imports.ImportFiles Imports { get; set; } = new();
+    public string? AnalysisProfile { get; set; }
     public string? LocationMode { get; set; }
     public string? GeographyCache { get; set; }
     public string? NeighborhoodFile { get; set; }

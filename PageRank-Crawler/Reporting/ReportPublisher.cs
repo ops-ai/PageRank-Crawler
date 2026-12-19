@@ -116,7 +116,8 @@ internal static class ReportPublisher
         run.Study = [.. study];
         try
         {
-            var history = FindingHistory.CompareSaved(run, runsRoot, cancellationToken);
+            var history = inputs.Search.Profile == AnalysisProfile.Quick
+                ? null : FindingHistory.CompareSaved(run, runsRoot, cancellationToken);
             ExcelReport.WriteCopies(run, paths.Reverse().ToArray(), inputs, history, cancellationToken, Recheck);
         }
         finally

@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using OfficeOpenXml;
 using PageRank_Crawler.Commands;
+using PageRank_Crawler.Configuration;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
 
@@ -13,6 +15,94 @@ public sealed class ReportCommandTests : IDisposable
     public void Dispose() => _directory.Delete(recursive: true);
 
     private string FilePath(string name) => Path.Combine(_directory.FullName, name);
+
+    [Fact]
+    public async Task Invalid_profiles_fail_before_any_crawl_import_or_replay()
+    {
+        var config = new AppConfig { Crawl = new() { AnalysisProfile = "limited", RunsDirectory = _directory.FullName } };
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            CrawlCommand.RunAsync(config, NullLogger.Instance, "https://"));
+        Assert.Contains("--profile", error.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            GscCommand.RunAsync(config, NullLogger.Instance, ["--profile", "0"], default));
+        foreach (var args in new string[][] { [], ["--profile"], ["--profile", "quick", "--profile", "full"], ["--profile", "fast"] })
+            Assert.Throws<ArgumentException>(() => ReportCommand.Run(config, [FilePath("missing.json"), FilePath("out.xlsx"), .. args]));
+        Assert.Empty(_directory.GetFileSystemInfos());
+        Assert.Contains("--profile standard", ReportOptions.Parse(config.Crawl, ["--profile", "Standard"]).ReplayFlags);
+    }
+
+    [Fact]
+    public async Task Standard_keeps_audit_topics_and_optional_plans_and_skips_only_the_simulation_pair()
+    {
+        await RunSnapshotStore.SaveAsync(ReportFixtures.Login(), _directory.FullName, default, false);
+        var input = FilePath("snapshot.json");
+        var plan = FilePath("plan.json");
+        File.WriteAllText(plan, """{"targets":{"login":"https://example.test/login"}}""");
+        string[] Export(string profile, params string[] flags)
+        {
+            var output = FilePath(profile + ".xlsx");
+            ReportCommand.Run(new(), [input, output, "--locations", "cities", "--search-plan", plan, "--baseline", input, .. flags]);
+            using var book = new ExcelPackage(new FileInfo(output));
+            var sheets = book.Workbook.Worksheets;
+            Assert.Contains(sheets["Crawl Summary"].Cells, c => c.Text == profile);
+            foreach (var sheet in sheets.Where(s => s.Name != "Crawl Summary"))
+                Assert.Contains(sheet.Cells, c => c.Hyperlink is ExcelHyperLink { ReferenceAddress: "'Crawl Summary'!A1" });
+            return sheets.Select(s => s.Name).ToArray();
+        }
+
+        var full = Export("full");
+        var standard = Export("standard", "--profile", "standard");
+        Assert.Contains("Link Opportunities", full);
+        Assert.Contains("Authority Simulation", full);
+        foreach (var tab in new[] { "Topic Clusters", "Topic Authority", "Negative Signals", "Finding History",
+            "PageRank", "Fix First", "Search Targets", "Launch Checks", "Cities" })
+            Assert.Contains(tab, standard);
+        Assert.Equal(full.Where(n => n is not ("Link Opportunities" or "Authority Simulation")), standard);
+        var quick = Export("quick", "--profile", "quick");
+        Assert.Equal(new[] { "Crawl Summary", "Page Stats", "Issue Detail" }, quick);
+    }
+
+    [Fact]
+    public void Quick_preserves_long_text_and_contents_links_when_tables_split()
+    {
+        var run = ReportFixtures.Login();
+        run.Issues[0].Detail = new string('x', 40000);
+        var output = FilePath("quick.xlsx");
+        ExcelReport.WriteCopies(run, [output], new() { Search = new() { Profile = AnalysisProfile.Quick } },
+            dataRowsPerSheet: 3);
+        using var book = new ExcelPackage(new FileInfo(output));
+        var sheets = book.Workbook.Worksheets;
+        Assert.NotNull(sheets["Issue Detail 4"]);
+        Assert.NotNull(sheets["Page Stats 2"]);
+        Assert.NotNull(sheets["Long Text"]);
+        Assert.Equal(sheets.Skip(1).Select(s => $"'{s.Name}'!A1"),
+            sheets["Crawl Summary"].Cells.Select(c => c.Hyperlink).OfType<ExcelHyperLink>().Select(h => h.ReferenceAddress));
+        var chunks = sheets.Where(s => s.Name.StartsWith("Long Text", StringComparison.Ordinal))
+            .SelectMany(s => s.Cells["F2:F4"]).Select(c => c.Text);
+        Assert.Equal(run.Issues[0].Detail, string.Concat(chunks));
+    }
+
+    [Fact]
+    public async Task Quick_still_validates_inputs_and_protects_existing_outputs()
+    {
+        await RunSnapshotStore.SaveAsync(ReportFixtures.Run(), _directory.FullName, default, false);
+        var input = FilePath("snapshot.json");
+        var output = FilePath("current.xlsx");
+        var plan = FilePath("plan.json");
+        File.WriteAllText(output, "previous");
+        File.WriteAllText(plan, "invalid");
+        foreach (var flag in new[] { "--keywords", "--neighborhoods", "--baseline", "--search-plan" })
+            Assert.Throws<ArgumentException>(() => ReportCommand.Run(new(), [input, output, "--profile", "quick", flag, output]));
+        Assert.Throws<InvalidDataException>(() => ReportCommand.Run(new(), [input, output, "--profile", "quick", "--search-plan", plan]));
+        if (!OperatingSystem.IsWindows())
+        {
+            var alias = FilePath("baseline.json");
+            File.CreateSymbolicLink(alias, output);
+            Assert.Throws<ArgumentException>(() =>
+                ReportCommand.Run(new(), [input, output, "--profile", "quick", "--baseline", alias]));
+        }
+        Assert.Equal("previous", File.ReadAllText(output));
+    }
 
     [Fact]
     public async Task Dispatch_forwards_cancellation_to_all_report_producers()
