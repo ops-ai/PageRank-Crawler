@@ -42,6 +42,11 @@ internal static class AuthorityCalibration
     internal static List<AuthorityObservation> Load(string path)
     {
         using var file = File.OpenRead(path);
+        return Load(file);
+    }
+
+    internal static List<AuthorityObservation> Load(Stream file)
+    {
         return JsonSerializer.Deserialize<List<AuthorityObservation>>(file, Options)
             ?? throw new InvalidDataException("Supply a JSON array of observations.");
     }
@@ -127,7 +132,11 @@ internal static class AuthorityCalibration
         ("Main", p => p.Main.Rank)
     ];
 
-    internal static IEnumerable<AuthorityComparison> Compare(AuthorityGraph graph, List<AuthorityMatch> matches)
+    internal static IEnumerable<AuthorityComparison> Compare(AuthorityGraph graph, List<AuthorityMatch> matches) =>
+        CompareSamples(graph, matches).Select(result => result.Comparison);
+
+    internal static IEnumerable<(AuthorityComparison Comparison, AuthorityMatch[] Sample)> CompareSamples(
+        AuthorityGraph graph, List<AuthorityMatch> matches)
     {
         if (graph.Preview || graph.Pages.Count == 0) yield break;
 
@@ -163,12 +172,12 @@ internal static class AuthorityCalibration
                         _ when metricTies == sample.Length - 1 => "Constant outcome",
                         _ => "Descriptive only"
                     };
-                    yield return new(key.Market, key.Device, key.Query, key.Cohort, key.Start.ToString("O"),
+                    yield return (new(key.Market, key.Device, key.Query, key.Cohort, key.Start.ToString("O"),
                         key.End.ToString("O"), key.BaselineStart?.ToString("O"), key.BaselineEnd?.ToString("O"),
                         key.EditDate?.ToString("O"), metric, model, group.Count(), matched.Length,
                         matched.Length - sample.Length, sample.Length, graph.Pages.Count,
                         (double)sample.Length / graph.Pages.Count, modelTies, metricTies,
-                        status == "Descriptive only" ? Correlation(modelRanks, outcome) : null, status);
+                        status == "Descriptive only" ? Correlation(modelRanks, outcome) : null, status), sample);
                 }
             }
         }
