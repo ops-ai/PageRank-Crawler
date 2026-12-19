@@ -12,6 +12,8 @@ internal sealed record SearchInputs
     public Dictionary<string,string> Targets { get; init; } = [];
     public Dictionary<string,string> Redirects { get; init; } = [];
     public string[] PriorityUrls { get; init; } = [];
+    public DemandExport[] DemandExports { get; init; } = [];
+    internal DemandSample[] Demand { get; init; } = [];
     internal RunSnapshot? Baseline { get; init; }
 
     internal static SearchInputs Load(ReportOptions options, RunSnapshot run)
@@ -47,6 +49,10 @@ internal sealed record SearchInputs
             plan.Redirects.Values.Concat(plan.Targets.Values).Any(url =>
                 !OnSite(url, run) && (baseline == null || !OnSite(url, baseline))))
             throw new InvalidDataException("Use internal HTTP(S) URLs. Priority stores must be on the tested host and old URLs on the baseline host.");
-        return plan with { Baseline = baseline };
+        plan = plan with { Baseline = baseline };
+        return options.SearchPlan == null ? plan : plan with
+        {
+            Demand = DemandImport.Read(plan, Path.GetDirectoryName(Path.GetFullPath(options.SearchPlan))!, run)
+        };
     }
 }
