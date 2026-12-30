@@ -54,5 +54,6 @@ RUN apt-get update \
     && chown -R crawler:crawler /app/logs /data
 WORKDIR /data
 COPY --from=build /out /app
-USER crawler
-ENTRYPOINT ["dotnet", "/app/PageRank-Crawler.dll"]
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "dotnet", "/app/PageRank-Crawler.dll"]

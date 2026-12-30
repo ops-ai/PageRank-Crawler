@@ -67,7 +67,7 @@ docker compose --profile crawl build crawler
 docker compose --profile crawl run --rm crawler crawl https://example.com --keywords /data/keywords.txt --profile full
 ```
 
-The image includes Chrome for Testing and writes output under the mounted `docker-out/` directory, including `docker-out/runs/`. Compose caps the crawler at 8 CPUs and 6 GB of memory. Put a keyword file at `docker-out/keywords.txt`, or pass another `--keywords` path that exists in the container. Override limits with `PAGERANK_Crawl__MaxPages` and the other `PAGERANK_Crawl__*` variables.
+The image includes Chrome for Testing and writes output under the mounted `docker-out/` directory, including `docker-out/runs/`. The container starts as root only long enough to make that mount writable, then drops to UID 10001 before Chrome and the crawler run. Compose caps the crawler at 8 CPUs and 6 GB of memory. Put a keyword file at `docker-out/keywords.txt`, or pass another `--keywords` path that exists in the container. Override limits with `PAGERANK_Crawl__MaxPages` and the other `PAGERANK_Crawl__*` variables.
 
 ### Optional Cloudflare Access
 
