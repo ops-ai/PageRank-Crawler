@@ -1,4 +1,22 @@
 services:
+  crawler:
+    profiles: ["crawl"]
+    build: .
+    image: pagerank-crawler:local
+    working_dir: /data
+    shm_size: 1gb
+    cpus: 8
+    mem_limit: 6g
+    environment:
+      PAGERANK_Neo4j__Enabled: "false"
+      PAGERANK_Crawl__TakeScreenshots: "false"
+      PAGERANK_Crawl__Concurrency: "4"
+      CHROME_PATH: /usr/bin/chrome
+    volumes:
+      - ./docker-out:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
   neo4j:
     image: neo4j:4.4-community
     container_name: pagerank-neo4j

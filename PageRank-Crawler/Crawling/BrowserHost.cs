@@ -210,7 +210,7 @@ internal sealed class BrowserHost : IAsyncDisposable
             UserDataDir = userDataDir,
             ExecutablePath = ChromeLocator.Find(),
             Browser = SupportedBrowser.Chrome,
-            Args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"],
+            Args = LaunchArgs(),
             DefaultViewport = new ViewPortOptions
             {
                 Width = config.ViewportWidth,
@@ -219,6 +219,15 @@ internal sealed class BrowserHost : IAsyncDisposable
                 HasTouch = true
             }
         });
+
+    private static string[] LaunchArgs()
+    {
+        if (File.Exists("/.dockerenv")
+            || string.Equals(Environment.GetEnvironmentVariable("PAGERANK_CHROME_NO_SANDBOX"), "true", StringComparison.OrdinalIgnoreCase))
+            return ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--no-sandbox", "--disable-gpu"];
+
+        return ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"];
+    }
 
     private static TaskCompletionSource NewIdle()
         => new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -353,6 +353,7 @@ MigrationBackup/
 *.xlsx
 logs/
 runs/
+docker-out/
 appsettings.local.json
 serp.local.json
 organic-run.json
