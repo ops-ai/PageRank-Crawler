@@ -21,6 +21,11 @@ public class ChromeRecycleTests
         => Assert.False(ChromeRecycle.IsHungFailure(error));
 
     [Fact]
+    public void Combined_navigation_and_protocol_failures_still_count_as_hung()
+        => Assert.True(ChromeRecycle.IsHungFailure(
+            "Navigation timeout of 30000 ms exceeded; Timeout of 180000 ms exceeded"));
+
+    [Fact]
     public void Restart_after_the_configured_page_count_or_hung_streak()
     {
         Assert.False(ChromeRecycle.ShouldRestart(1999, 0, 2000, 3));

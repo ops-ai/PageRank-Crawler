@@ -163,9 +163,20 @@ internal sealed class BrowserHost : IAsyncDisposable
             _rendersSinceLaunch,
             _hungStreak);
         await CloseBrowserUnlockedAsync().ConfigureAwait(false);
-        _browser = await LaunchAsync(_config, _userDataDir).ConfigureAwait(false);
-        if (_accessOrigin != null)
-            await ProtectedBrowserProfile.VerifyAsync(_browser, _accessOrigin).ConfigureAwait(false);
+        var replacement = await LaunchAsync(_config, _userDataDir).ConfigureAwait(false);
+        try
+        {
+            if (_accessOrigin != null)
+                await ProtectedBrowserProfile.VerifyAsync(replacement, _accessOrigin).ConfigureAwait(false);
+        }
+        catch
+        {
+            _browser = replacement;
+            await CloseBrowserUnlockedAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        _browser = replacement;
         _rendersSinceLaunch = 0;
         _hungStreak = 0;
         _recycleRequested = false;

@@ -7,12 +7,16 @@ internal static class ChromeRecycle
         if (string.IsNullOrWhiteSpace(error))
             return false;
 
-        if (error.Contains("Navigation timeout", StringComparison.OrdinalIgnoreCase))
-            return false;
+        if (HasHungMarker(error))
+            return true;
 
-        return error.Contains("Timeout of 180000", StringComparison.OrdinalIgnoreCase)
-            || (error.Contains("Timeout of", StringComparison.OrdinalIgnoreCase)
-                && error.Contains("exceeded", StringComparison.OrdinalIgnoreCase))
+        return error.Contains("Timeout of", StringComparison.OrdinalIgnoreCase)
+            && error.Contains("exceeded", StringComparison.OrdinalIgnoreCase)
+            && !error.Contains("Navigation timeout", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasHungMarker(string error)
+        => error.Contains("Timeout of 180000", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Protocol error", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Target closed", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Session closed", StringComparison.OrdinalIgnoreCase)
@@ -20,7 +24,6 @@ internal static class ChromeRecycle
             || error.Contains("Browser closed", StringComparison.OrdinalIgnoreCase)
             || error.Contains("Browser has disconnected", StringComparison.OrdinalIgnoreCase)
             || error.Contains("WebSocket is not open", StringComparison.OrdinalIgnoreCase);
-    }
 
     internal static bool ShouldRestart(int rendersSinceLaunch, int hungStreak, int restartAfterPages, int restartAfterHungRenders)
     {
