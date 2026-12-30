@@ -1,0 +1,10 @@
+**/.git
+**/.worktrees
+**/bin
+**/obj
+**/runs
+**/logs
+**/.vs
+**/*.xlsx
+**/.DS_Store
+PageRank-Crawler.Tests
