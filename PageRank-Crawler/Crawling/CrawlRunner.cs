@@ -4,7 +4,6 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using PageRank_Crawler.Configuration;
 using PageRank_Crawler.Models;
-using PuppeteerSharp;
 
 namespace PageRank_Crawler.Crawling;
 
@@ -85,27 +84,15 @@ public sealed class CrawlRunner
         var saved = new ConcurrentDictionary<string, PageSnapshot>(StringComparer.Ordinal);
         var renderSamples = new ConcurrentBag<(string Page, Visibility.VisibilityRender Render)>();
         using var protectedProfile = access == null ? null : new ProtectedBrowserProfile();
-        var browser = await Puppeteer.LaunchAsync(new LaunchOptions
-        {
-            Headless = true,
-            UserDataDir = protectedProfile?.UserDataDir,
-            ExecutablePath = ChromeLocator.Find(),
-            Browser = SupportedBrowser.Chrome,
-            Args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"],
-            DefaultViewport = new ViewPortOptions
-            {
-                Width = _config.ViewportWidth,
-                Height = _config.ViewportHeight,
-                IsMobile = true,
-                HasTouch = true
-            }
-        }).ConfigureAwait(false);
+        var browsers = await BrowserHost.StartAsync(
+            _config,
+            _logger,
+            protectedProfile?.UserDataDir,
+            access == null ? null : start,
+            cancellationToken).ConfigureAwait(false);
 
         try
         {
-            if (access != null)
-                await ProtectedBrowserProfile.VerifyAsync(browser, start).ConfigureAwait(false);
-
             using var pageHandler = new SocketsHttpHandler
             {
                 AllowAutoRedirect = false,
@@ -115,7 +102,7 @@ public sealed class CrawlRunner
             };
             using var pageHttp = new HttpClient(access?.Wrap(pageHandler) ?? pageHandler) { Timeout = http.Timeout };
             pageHttp.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip, deflate, br");
-            var fetcher = new PageFetcher(pageHttp, browser, _config, normalizer, _logger, screenshots, robots) { Access = access };
+            var fetcher = new PageFetcher(pageHttp, browsers, _config, normalizer, _logger, screenshots, robots) { Access = access };
             var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
                 .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, visibilityTargets, renderSamples, cancellationToken), cancellationToken))
                 .ToArray();
@@ -124,7 +111,7 @@ public sealed class CrawlRunner
         }
         finally
         {
-            await browser.CloseAsync().ConfigureAwait(false);
+            await browsers.DisposeAsync().ConfigureAwait(false);
         }
 
         foreach (var url in sitemapSet)

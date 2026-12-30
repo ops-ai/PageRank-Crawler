@@ -49,7 +49,7 @@ Use `docker compose down` to stop the service and keep its volumes. With storage
 dotnet run --project PageRank-Crawler -- https://example.com
 ```
 
-The crawler reads `robots.txt` as Googlebot, seeds URLs from any sitemaps listed there, fetches each URL's raw HTML and a rendered mobile DOM, and stops at the page, depth, and per-pattern limits in `PageRank-Crawler/appsettings.json`.
+The crawler reads `robots.txt` as Googlebot, seeds URLs from any sitemaps listed there, fetches each URL's raw HTML and a rendered mobile DOM, and stops at the page, depth, and per-pattern limits in `PageRank-Crawler/appsettings.json`. Chrome restarts after `ChromeRestartAfterPages` rendered pages, and after `ChromeRestartAfterHungRenders` consecutive hung render failures. Set either value to `0` to disable that restart trigger.
 
 Outputs:
 
