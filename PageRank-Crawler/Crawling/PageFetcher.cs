@@ -34,17 +34,17 @@ public sealed class PageFetcher
 {
     internal CloudflareAccess? Access { get; init; }
     private readonly HttpClient _http;
-    private readonly IBrowser? _browser;
+    private readonly BrowserHost? _browsers;
     private readonly CrawlConfig _config;
     private readonly UrlNormalizer _normalizer;
     private readonly IRobotsPolicy _robots;
     private readonly ILogger _logger;
     private readonly string? _screenshotDirectory;
 
-    public PageFetcher(HttpClient http, IBrowser? browser, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, string? screenshotDirectory, IRobotsPolicy robots)
+    internal PageFetcher(HttpClient http, BrowserHost? browsers, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, string? screenshotDirectory, IRobotsPolicy robots)
     {
         _http = http;
-        _browser = browser;
+        _browsers = browsers;
         _config = config;
         _normalizer = normalizer;
         _robots = robots;
@@ -52,16 +52,21 @@ public sealed class PageFetcher
         _screenshotDirectory = screenshotDirectory;
     }
 
+    public PageFetcher(HttpClient http, IBrowser? browser, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, string? screenshotDirectory, IRobotsPolicy robots)
+        : this(http, browser == null ? null : BrowserHost.Attach(browser, config, logger), config, normalizer, logger, screenshotDirectory, robots)
+    {
+    }
+
     /// <summary>Raw fetch only, for tests that do not launch a browser.</summary>
     internal PageFetcher(HttpClient http, CrawlConfig config, UrlNormalizer normalizer, ILogger logger, IRobotsPolicy robots)
-        : this(http, null, config, normalizer, logger, null, robots)
+        : this(http, (BrowserHost?)null, config, normalizer, logger, null, robots)
     {
     }
 
     public async Task<IReadOnlyList<PageSnapshot>> FetchAsync(string url, int depth, CancellationToken cancellationToken)
     {
         var rawTask = FetchRawAsync(url, cancellationToken);
-        var renderedTask = _browser == null
+        var renderedTask = _browsers == null
             ? Task.FromResult(new RenderedFetch { FinalUrl = url })
             : RenderAsync(url, cancellationToken);
         await Task.WhenAll(rawTask, renderedTask).ConfigureAwait(false);
@@ -266,7 +271,7 @@ public sealed class PageFetcher
         if (rendered.Visibility != null)
             requestPage.VisibilityRenders.Add(rendered.Visibility);
         snapshots.Add(page);
-        if (_browser != null && url == snapshots.First().Url && rendered.StatusCode > 0)
+        if (_browsers != null && url == snapshots.First().Url && rendered.StatusCode > 0)
         {
             var desktop = _config.CompareDesktopNavigation || _config.Visibility.Stores.Any(s => s.Url == url)
                 ? await RenderAsync(url, cancellationToken, desktop: true).ConfigureAwait(false)
@@ -429,9 +434,12 @@ public sealed class PageFetcher
     {
         var rendered = new RenderedFetch { FinalUrl = url };
         IBrowserContext? context = null;
+        BrowserLease? lease = null;
         try
         {
-            var browser = _browser ?? throw new InvalidOperationException("No browser is available for a rendered fetch.");
+            var browsers = _browsers ?? throw new InvalidOperationException("No browser is available for a rendered fetch.");
+            lease = await browsers.AcquireAsync(cancellationToken).ConfigureAwait(false);
+            var browser = lease.Browser;
             context = await browser.CreateBrowserContextAsync().ConfigureAwait(false);
             var page = await context.NewPageAsync().ConfigureAwait(false);
             var tls = new BrowserTlsEvidence();
@@ -709,6 +717,11 @@ public sealed class PageFetcher
             {
                 try { await context.CloseAsync().ConfigureAwait(false); }
                 catch (Exception ex) { _logger.LogDebug(ex, "Could not close browser context"); }
+            }
+            if (lease != null)
+            {
+                lease.Error = rendered.Error;
+                await lease.DisposeAsync().ConfigureAwait(false);
             }
         }
 

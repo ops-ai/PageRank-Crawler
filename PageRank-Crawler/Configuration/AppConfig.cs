@@ -64,6 +64,10 @@ public sealed class CrawlConfig
 
     public int NavigationTimeoutMs { get; set; } = 30000;
 
+    public int ChromeRestartAfterPages { get; set; } = 2000;
+
+    public int ChromeRestartAfterHungRenders { get; set; } = 3;
+
     public List<string> IncludePatterns { get; set; } = [];
 
     public List<string> ExcludePatterns { get; set; } = [];
