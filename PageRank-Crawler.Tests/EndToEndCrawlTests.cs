@@ -36,6 +36,9 @@ public class EndToEndCrawlTests
 
         var crawl = await runner.RunAsync(site.BaseUri, Path.Combine(Path.GetTempPath(), "pagerank-e2e-" + Guid.NewGuid().ToString("N")), CancellationToken.None);
         var snapshot = new CrawlAnalyzer(configuration).Analyze(crawl, ["fixture topic"]);
+        Assert.All(crawl.Pages, page => Assert.Null(page.Document));
+        Assert.All(snapshot.Pages, page => Assert.Null(page.Document));
+        RunSnapshotStore.Hydrate(snapshot, crawl.RunDirectory);
 
         var root = snapshot.Pages.Single(p => p.Url == site.BaseUri.AbsoluteUri);
         Assert.False(root.LinkExtractionLimitReached);

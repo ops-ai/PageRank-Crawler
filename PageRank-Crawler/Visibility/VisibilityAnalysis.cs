@@ -6,12 +6,12 @@ namespace PageRank_Crawler.Visibility;
 
 internal static class VisibilityAnalysis
 {
-    internal static void Apply(RunSnapshot run, VisibilityInputs plan)
+    internal static void Apply(RunSnapshot run, VisibilityInputs plan, string? runDirectory = null)
     {
         var report = new VisibilityReport { StoreUrls = plan.Stores.Select(s => s.Url).ToList() };
         var pages = run.Pages.ToDictionary(p => p.Url, StringComparer.Ordinal);
-        StoreChecks.Apply(report, plan, run, pages);
-        ContentChecks.Apply(report, plan, run, pages);
+        StoreChecks.Apply(report, plan, run, pages, runDirectory);
+        ContentChecks.Apply(report, plan, run, pages, runDirectory);
         Search(report, run, plan.Search, plan.Results, plan.ObservedAt ?? run.CrawledAt);
         foreach (var id in new[] { 15, 16 })
             report.Add(

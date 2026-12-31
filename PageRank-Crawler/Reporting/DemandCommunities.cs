@@ -53,6 +53,7 @@ internal sealed record SimilarityGroups(Dictionary<string, HashSet<string>> Feat
 internal sealed class DemandCommunities
 {
     internal SnapshotPage[] Pages { get; }
+    internal SnapshotEvidence Evidence { get; }
     internal bool Preview { get; }
     internal Dictionary<string, TopicCluster> Editorial { get; }
     internal Dictionary<string, TopicCluster> Structural { get; }
@@ -66,6 +67,7 @@ internal sealed class DemandCommunities
     internal DemandCommunities(RunSnapshot run, SearchInputs plan)
     {
         inputs = plan;
+        Evidence = SnapshotEvidence.For(run);
         origin = new Uri(run.StartUrl).GetLeftPart(UriPartial.Authority);
         baseline = plan.Baseline == null ? null : new Uri(plan.Baseline.StartUrl).GetLeftPart(UriPartial.Authority);
         var topics = TopicAnalysis.Build(run);

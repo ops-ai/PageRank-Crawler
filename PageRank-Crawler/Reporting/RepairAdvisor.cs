@@ -23,10 +23,12 @@ public sealed class RepairAdvisor
     private readonly ILookup<string, Destination> byStore;
     private readonly Destination[] policies;
     private readonly Dictionary<string, StoreSite> sites;
+    private readonly SnapshotEvidence evidence;
 
     internal RepairAdvisor(RunSnapshot run, IReadOnlyList<StoreSite> sites)
     {
         this.sites = sites.ToDictionary(s => s.Url, StringComparer.Ordinal);
+        evidence = SnapshotEvidence.For(run);
         host = Uri.TryCreate(run.StartUrl, UriKind.Absolute, out var start) ? start.Host : run.Host;
         var observations = (run.Visibility?.Findings ?? []).Select(ReadProfile).OfType<Profile>().ToArray();
         profiles = observations.Where(p => p.Identified).ToLookup(p => p.Url, StringComparer.Ordinal);
@@ -37,7 +39,7 @@ public sealed class RepairAdvisor
         var destinations = run.Pages.Where(p => p.StatusCode == 200 && !p.GscOnly && Internal(p.Url)
                 && p.Redirects.Count == 0 && (p.FinalUrl.Length == 0 || p.FinalUrl == p.Url)
                 && p.IndexableReason != "redirect"
-                && (string.IsNullOrEmpty(p.Document?.BrowserUrl) || p.Document.BrowserUrl == p.Url))
+                && (string.IsNullOrEmpty(evidence.Document(p)?.BrowserUrl) || evidence.Document(p)!.BrowserUrl == p.Url))
             .Select(p => new Destination(p, Parse(p.Url), PrivacyPage(p.Url)))
             .ToArray();
         byStreet = destinations.Where(d => d.Address != null).ToLookup(d => d.Address!.Route);
@@ -80,7 +82,7 @@ public sealed class RepairAdvisor
                 .Concat(original.Concat(current).Select(p => p.Store)).Distinct().Count() > 1;
             var warnings = warningsByUrl[target].Concat(warningsByUrl[url])
                 .Concat(records.SelectMany(site => site.StatusHolds))
-                .Concat(StoreCoverage.PageStatus(candidate.Page));
+                .Concat(StoreCoverage.PageStatus(candidate.Page, evidence));
             result.Add(Qualify(candidate, address, sameId, identities > 1 || conflictingIds,
                 records.SelectMany(site => site.IdentityHolds), warnings));
         }
@@ -155,10 +157,11 @@ public sealed class RepairAdvisor
                 is "locations" or "stores" or "branches";
     }
 
-    private static IEnumerable<(string Street, string City)> Addresses(SnapshotPage page)
+    private IEnumerable<(string Street, string City)> Addresses(SnapshotPage page)
     {
-        var records = page.Study.Concat(page.Document?.Rendered?.Study ?? [])
-            .Concat(page.Document?.Raw?.Study ?? []);
+        var document = evidence.Document(page);
+        var records = evidence.Study(page).Concat(document?.Rendered?.Study ?? [])
+            .Concat(document?.Raw?.Study ?? []);
         foreach (var row in records.Where(r => r.Kind is "address" or "schema.PostalAddress"))
         {
             var street = row.Values.GetValueOrDefault("street") ?? row.Values.GetValueOrDefault("streetAddress");

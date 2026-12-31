@@ -73,7 +73,7 @@ public static class FindingHistory
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var run = RunSnapshotStore.Load(path);
+                var run = RunSnapshotStore.Load(path, hydrateEvidence: false);
                 if (!Readable(run)) throw new InvalidDataException();
                 return run;
             }
@@ -340,6 +340,7 @@ public static class FindingHistory
         public string StartUrl { get; } = Start(run);
         public QueryScope? Scope { get; } = QueryScope.Read(run);
         private readonly Dictionary<string, SnapshotPage> pages = run.Pages.ToDictionary(p => p.Url);
+        private readonly SnapshotEvidence pageEvidence = SnapshotEvidence.For(run);
         private readonly ILookup<string, SnapshotLink> outgoing = run.Links.ToLookup(l => l.From);
         private readonly ILookup<string, KeywordHit> keywords = run.KeywordHits.ToLookup(h => h.Keyword,
             StringComparer.Ordinal);
@@ -355,13 +356,13 @@ public static class FindingHistory
         public string? Profile(string? url)
         {
             if (url == null || !pages.TryGetValue(url, out var page)) return null;
-            var profile = page.Study.FirstOrDefault(r => r.Kind == "fingerprint")?.Values.GetValueOrDefault("comparison");
+            var profile = pageEvidence.Study(page).FirstOrDefault(r => r.Kind == "fingerprint")?.Values.GetValueOrDefault("comparison");
             return string.IsNullOrWhiteSpace(profile) ? null : profile;
         }
 
         public string? Representation(string? url) =>
             url == null || !pages.TryGetValue(url, out var p) ? null :
-            p.Document?.Rendered != null ? "rendered" : p.Document?.Raw != null ? "raw" : p.Diagnostics?.Representation;
+            pageEvidence.Document(p)?.Rendered != null ? "rendered" : pageEvidence.Document(p)?.Raw != null ? "raw" : p.Diagnostics?.Representation;
 
         private bool Fetched(string url, out SnapshotPage page) =>
             pages.TryGetValue(url, out page!) && page is { StatusCode: 200, RobotsAllowed: true, GscOnly: false }
@@ -381,10 +382,10 @@ public static class FindingHistory
             if (!SameProfile(check, Profile(evidence.PageUrl), observation.Profile)) return false;
             if (check == "hreflang-return-link")
                 return comparable && source != null && Representation(source) == observation.Representation &&
-                    Fetched(source, out var origin) && SignalChecks.CanRecheck(check, origin) &&
-                    Fetched(subject, out var destination) && SignalChecks.CanRecheck(check, destination) &&
+                    Fetched(source, out var origin) && SignalChecks.CanRecheck(check, origin, pageEvidence) &&
+                    Fetched(subject, out var destination) && SignalChecks.CanRecheck(check, destination, pageEvidence) &&
                     origin.Diagnostics!.Alternates.Any(a => a.Target == subject && !string.IsNullOrWhiteSpace(a.Language)) &&
-                    destination.Study.Any(r => r.Kind == "alternate" && r.Subject == source &&
+                    pageEvidence.Study(destination).Any(r => r.Kind == "alternate" && r.Subject == source &&
                         r.Source is "raw HTML" or "rendered DOM" or "HTTP Link" or "sitemap" &&
                         !string.IsNullOrWhiteSpace(r.Values.GetValueOrDefault("language")));
             if (evidence.Surface.Length > 0)
@@ -427,8 +428,8 @@ public static class FindingHistory
                 if (links.Any(l => l.To == subject && !l.External && !l.Nofollow))
                     return Fetched(subject, out _);
                 return Representation(source) is { } mode && mode == observation.Representation
-                    && from.OutboundLinks == links.Count() && from.Document != null
-                    && Analysis.SiteDiagnostics.Effective(from.Document) is { SampleLimitReached: false } document
+                    && from.OutboundLinks == links.Count() && pageEvidence.Document(from) != null
+                    && Analysis.SiteDiagnostics.Effective(pageEvidence.Document(from)) is { SampleLimitReached: false } document
                     && !document.Anchors.Any(a => a.Href == subject);
             }
 
@@ -443,14 +444,14 @@ public static class FindingHistory
             return check switch
             {
                 "rendered-content-loss" or "rendered-noindex-change" =>
-                    comparable && SignalChecks.CanRecheck(check, page),
+                    comparable && SignalChecks.CanRecheck(check, page, pageEvidence),
                 // Cluster checks are rebuilt from the snapshot. All former peers must still
                 // be eligible for the detector before an absent member can count as cleared.
                 "repeated-description" or "location-doorway-review" =>
                     comparable && observation.Members.Length >= 2 && observation.Members.All(url =>
                         Fetched(url, out var peer) && (check == "location-doorway-review"
-                            ? SignalChecks.CanRecheckLocation(peer, observation.Subject)
-                            : SignalChecks.CanRecheck(check, peer))),
+                            ? SignalChecks.CanRecheckLocation(peer, observation.Subject, pageEvidence)
+                            : SignalChecks.CanRecheck(check, peer, pageEvidence))),
                 "not-fetched" or "robots-blocked-but-linked" => true,
                 "redirect-chain" or "redirect-loop" => page.Redirects.Count == 0 && page.FinalUrl == subject ||
                     page.Redirects is [var hop] && hop.From == subject && hop.To != subject && hop.To == page.FinalUrl,
@@ -462,12 +463,12 @@ public static class FindingHistory
                     e.Value[8..].Split(", ").All(type => type.Length > 0 &&
                         page.JsonLdTypes.Split(',', StringSplitOptions.TrimEntries).Contains(type, StringComparer.OrdinalIgnoreCase))),
                 "canonical-points-elsewhere" => page.Canonical == subject,
-                "noindex-with-inbound-links" => indexed && page.Document != null
+                "noindex-with-inbound-links" => indexed && pageEvidence.Document(page) != null
                     && !Crawling.PageExtractor.HasDirective(page.MetaRobots, "noindex")
                     && !Crawling.PageExtractor.HasDirective(page.XRobotsTag, "noindex"),
                 "orphan-page" => run.Links.Any(l => l.To == subject && !l.External && !l.Nofollow && Fetched(l.From, out _)),
                 "rendered-only-content" or "rendered-only-links" =>
-                    page.Document is { Raw.SampleLimitReached: false, Rendered.SampleLimitReached: false,
+                    pageEvidence.Document(page) is { Raw.SampleLimitReached: false, Rendered.SampleLimitReached: false,
                         TokenComparisonPartial: not true } && (check == "rendered-only-links"
                         ? page.RenderedOnlyLinks == 0 : page.RawWordCount > 0 && page.WordCount > 0 &&
                             !Analysis.IssueDetector.RenderedOnlyContent(page)),

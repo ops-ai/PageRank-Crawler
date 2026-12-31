@@ -52,8 +52,9 @@ public static partial class LinkSuggester
             .GroupBy(h => LocalKeywords.Words(h.Keyword))
             .Where(g => !targets.ContainsKey(g.Key) && g.Select(h => h.Url).Distinct().Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Url);
+        var evidence = SnapshotEvidence.For(run);
         var samples = pages.Values.ToDictionary(p => p.Url, p =>
-            SiteDiagnostics.Effective(p.Document)?.Regions
+            SiteDiagnostics.Effective(evidence.Document(p))?.Regions
                 .Where(r => r.Name is "main" or "article" or "role=main" or "p")
                 .Select(r => LocalKeywords.Words(r.Value)).Where(v => v.Length > 0).Distinct().ToArray() ?? []);
         var boilerplate = samples.Values.SelectMany(v => v).GroupBy(v => v)

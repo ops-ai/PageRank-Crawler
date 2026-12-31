@@ -82,6 +82,7 @@ public sealed class CrawlRunner
             Enqueue(frontier, normalizer, include, exclude, url, 0);
 
         var saved = new ConcurrentDictionary<string, PageSnapshot>(StringComparer.Ordinal);
+        Directory.CreateDirectory(PageSpillStore.PagesDirectory(runDirectory));
         var renderSamples = new ConcurrentBag<(string Page, Visibility.VisibilityRender Render)>();
         using var protectedProfile = access == null ? null : new ProtectedBrowserProfile();
         var browsers = await BrowserHost.StartAsync(
@@ -104,7 +105,7 @@ public sealed class CrawlRunner
             pageHttp.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip, deflate, br");
             var fetcher = new PageFetcher(pageHttp, browsers, _config, normalizer, _logger, screenshots, robots) { Access = access };
             var workers = Enumerable.Range(0, Math.Max(1, _config.Concurrency))
-                .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, visibilityTargets, renderSamples, cancellationToken), cancellationToken))
+                .Select(id => Task.Run(() => WorkAsync(id, frontier, fetcher, robots, sitemapSet, normalizer, include, exclude, saved, visibilityTargets, renderSamples, runDirectory, cancellationToken), cancellationToken))
                 .ToArray();
             await Task.WhenAll(workers).ConfigureAwait(false);
             access?.ThrowIfDenied();
@@ -118,7 +119,9 @@ public sealed class CrawlRunner
         {
             if (saved.TryGetValue(url, out var existing))
             {
-                existing.InSitemap = true;
+                var full = PageSpillStore.TryLoadPage(runDirectory, url) ?? existing;
+                full.InSitemap = true;
+                saved[url] = Persist(runDirectory, full);
                 continue;
             }
 
@@ -133,19 +136,48 @@ public sealed class CrawlRunner
             });
         }
 
-        foreach (var (pageUrl, render) in renderSamples.OrderBy(sample => sample.Render.RequestUrl, StringComparer.Ordinal).ThenBy(sample => sample.Render.Mode, StringComparer.Ordinal))
-            saved[pageUrl].VisibilityRenders.Add(render);
+        foreach (var group in renderSamples.GroupBy(sample => sample.Page, StringComparer.Ordinal))
+        {
+            if (!saved.TryGetValue(group.Key, out var compact))
+                continue;
+
+            var full = PageSpillStore.TryLoadPage(runDirectory, group.Key) ?? compact;
+            foreach (var sample in group
+                .OrderBy(item => item.Render.RequestUrl, StringComparer.Ordinal)
+                .ThenBy(item => item.Render.Mode, StringComparer.Ordinal))
+                full.VisibilityRenders.Add(sample.Render);
+            saved[group.Key] = Persist(runDirectory, full);
+        }
 
         if (saved.TryGetValue(startUrl, out var home))
-            home.InSitemap = sitemapSet.Contains(startUrl);
+        {
+            var full = PageSpillStore.TryLoadPage(runDirectory, startUrl) ?? home;
+            full.InSitemap = sitemapSet.Contains(startUrl);
+            saved[startUrl] = Persist(runDirectory, full);
+        }
 
         _logger.LogInformation("Crawl finished with {Pages} pages", saved.Count);
         foreach (var (source, rows) in alternateRows)
-            if (saved.TryGetValue(source, out var member))
-                member.Study.AddRange(rows);
+        {
+            if (!saved.TryGetValue(source, out var member))
+                continue;
+            var full = PageSpillStore.TryLoadPage(runDirectory, source) ?? member;
+            full.Study.AddRange(rows);
+            saved[source] = Persist(runDirectory, full);
+        }
+
         if (robots is RobotsPolicy policy)
-            foreach (var page in saved.Values)
-                if (Uri.TryCreate(page.Url, UriKind.Absolute, out var target)) page.RobotsDecision = policy.Explain(target);
+        {
+            foreach (var url in saved.Keys.ToList())
+            {
+                var compact = saved[url];
+                if (!Uri.TryCreate(compact.Url, UriKind.Absolute, out var target))
+                    continue;
+                var full = PageSpillStore.TryLoadPage(runDirectory, url) ?? compact;
+                full.RobotsDecision = policy.Explain(target);
+                saved[url] = Persist(runDirectory, full);
+            }
+        }
 
         return new CrawlResult
         {
@@ -170,6 +202,7 @@ public sealed class CrawlRunner
         ConcurrentDictionary<string, PageSnapshot> saved,
         HashSet<string> visibilityTargets,
         ConcurrentBag<(string Page, Visibility.VisibilityRender Render)> renderSamples,
+        string runDirectory,
         CancellationToken cancellationToken)
     {
         _logger.LogInformation("Worker {Worker} starting", workerId);
@@ -212,13 +245,18 @@ public sealed class CrawlRunner
                     foreach (var render in snapshot.VisibilityRenders)
                         renderSamples.Add((snapshot.Url, render));
                     snapshot.VisibilityRenders.Clear();
+                    var compact = PageSpillStore.Compact(snapshot);
                     if (snapshot.Url == item.Url && visibilityTargets.Contains(item.Url))
                     {
-                        saved[item.Url] = snapshot;
-                        content = snapshot;
+                        PageSpillStore.Write(runDirectory, snapshot);
+                        saved[item.Url] = compact;
+                        content = compact;
                     }
-                    else if (saved.TryAdd(snapshot.Url, snapshot))
-                        content = snapshot;
+                    else if (saved.TryAdd(snapshot.Url, compact))
+                    {
+                        PageSpillStore.Write(runDirectory, snapshot);
+                        content = compact;
+                    }
                     frontier.MarkSeen(snapshot.Url);
                 }
 
@@ -248,6 +286,12 @@ public sealed class CrawlRunner
         }
 
         _logger.LogInformation("Worker {Worker} finished", workerId);
+    }
+
+    private static PageSnapshot Persist(string runDirectory, PageSnapshot full)
+    {
+        PageSpillStore.Write(runDirectory, full);
+        return PageSpillStore.Compact(full);
     }
 
     private static void Enqueue(Frontier frontier, UrlNormalizer normalizer, List<Regex> include, List<Regex> exclude, string url, int depth)

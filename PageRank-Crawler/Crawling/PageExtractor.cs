@@ -530,6 +530,26 @@ public static class PageExtractor
         if (string.IsNullOrWhiteSpace(value))
             return "";
 
-        return string.Join(' ', value.Split([' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries));
+        var buffer = new char[value.Length];
+        var length = 0;
+        var pendingSpace = false;
+        foreach (var character in value)
+        {
+            if (character is ' ' or '\n' or '\r' or '\t')
+            {
+                pendingSpace = length > 0;
+                continue;
+            }
+
+            if (pendingSpace)
+            {
+                buffer[length++] = ' ';
+                pendingSpace = false;
+            }
+
+            buffer[length++] = character;
+        }
+
+        return length == 0 ? "" : new string(buffer, 0, length);
     }
 }

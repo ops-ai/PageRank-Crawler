@@ -10,15 +10,27 @@ namespace PageRank_Crawler.Evidence;
 
 internal static class PhaseTwoAnalysis
 {
-    internal static void Apply(RunSnapshot run, UrlNormalizer normalizer, string? ownerFile = null)
+    internal static void Apply(RunSnapshot run, UrlNormalizer normalizer, string? ownerFile = null, Func<string, PageSnapshot>? resolve = null, string? runDirectory = null)
     {
         var owners = OwnerRecords(ownerFile, normalizer);
         var pages = run.Pages.ToDictionary(p => p.Url, StringComparer.Ordinal);
         foreach (var page in run.Pages)
         {
+            if (resolve != null)
+            {
+                var loaded = resolve(page.Url);
+                page.Document = loaded.Document;
+                page.Study = [.. loaded.Study];
+                page.Http ??= loaded.Http;
+                page.Navigation ??= loaded.Navigation;
+            }
             var doc = page.Document?.Rendered ?? page.Document?.Raw;
             if (doc == null && page.Http == null)
+            {
+                if (resolve != null)
+                    page.Document = null;
                 continue;
+            }
             if (page.Http is { BodyTruncated: false, DecodedBytesRead: { } length })
             {
                 var entity = EvidenceRecord.At(
@@ -303,7 +315,20 @@ internal static class PhaseTwoAnalysis
                         app.Put(key + "Status", asset.Values.GetValueOrDefault("status"));
                 }
             }
-            AddAlternates(page, pages, normalizer);
+            AddAlternates(page, pages, normalizer, resolve);
+            if (resolve != null && !string.IsNullOrWhiteSpace(runDirectory))
+            {
+                if (page.Document != null || page.Study.Count > 0)
+                {
+                    var stored = resolve(page.Url);
+                    stored.Document = page.Document;
+                    stored.Study = [.. page.Study];
+                    stored.Http ??= page.Http;
+                    stored.Navigation ??= page.Navigation;
+                    PageSpillStore.Write(runDirectory, stored);
+                }
+                page.Document = null;
+            }
         }
         foreach (
             var g in owners
@@ -391,7 +416,8 @@ internal static class PhaseTwoAnalysis
     internal static void AddAlternates(
         SnapshotPage page,
         Dictionary<string, SnapshotPage> pages,
-        UrlNormalizer normalizer
+        UrlNormalizer normalizer,
+        Func<string, PageSnapshot>? resolve = null
     )
     {
         foreach (
@@ -484,7 +510,8 @@ internal static class PhaseTwoAnalysis
             if (pages.TryGetValue(target, out var dest) && dest.StatusCode != 0)
             {
                 r.Put("targetStatus", dest.StatusCode);
-                r.Put("targetLanguage", (dest.Document?.Rendered ?? dest.Document?.Raw)?.Language);
+                var destDoc = dest.Document ?? resolve?.Invoke(target).Document;
+                r.Put("targetLanguage", (destDoc?.Rendered ?? destDoc?.Raw)?.Language);
                 if (dest.Canonical.Length > 0)
                     r.Put("targetCanonical", dest.Canonical == target);
             }

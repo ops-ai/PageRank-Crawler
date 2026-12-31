@@ -9,7 +9,8 @@ internal static class ContentChecks
         VisibilityReport report,
         VisibilityInputs plan,
         RunSnapshot run,
-        Dictionary<string, SnapshotPage> pages
+        Dictionary<string, SnapshotPage> pages,
+        string? runDirectory = null
     )
     {
         var renders = run.Pages.SelectMany(p => p.VisibilityRenders).ToLookup(r => r.RequestUrl);
@@ -82,7 +83,20 @@ internal static class ContentChecks
                     $"{c.Kind}; approved through {c.ValidThrough:yyyy-MM-dd}; observed local date {day:yyyy-MM-dd}; visible literal [{c.Literal}] observed={present}."
                 );
             }
-            ReviewStars(report, s, pages.GetValueOrDefault(s.Url), run, plan);
+            var storePage = pages.GetValueOrDefault(s.Url);
+            var attachedStore = false;
+            if (storePage != null && storePage.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+            {
+                var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, storePage.Url);
+                if (evidence != null)
+                {
+                    storePage.Document = evidence.Document;
+                    attachedStore = true;
+                }
+            }
+            ReviewStars(report, s, storePage, run, plan);
+            if (attachedStore && storePage != null)
+                storePage.Document = null;
         }
         var outgoing = run
             .Links.Where(l =>
@@ -165,29 +179,44 @@ internal static class ContentChecks
         var watchUrls = plan.WatchPages.Select(w => w.Url).ToHashSet(StringComparer.Ordinal);
         foreach (var page in run.Pages)
         {
-            if (watchUrls.Contains(page.Url) || page.Document?.Rendered is not { } rendered)
+            if (watchUrls.Contains(page.Url))
                 continue;
-            var observed = rendered
-                .Embedded.Where(e => e.Name == "iframe")
-                .Select(e => EmbeddedVideo(e.Value))
-                .OfType<string>()
-                .Distinct()
-                .ToList();
-            if (
-                rendered.Study.Any(e =>
-                    e.Kind == "media" && e.Values.GetValueOrDefault("kind") == "video"
+            var attached = false;
+            if (page.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+            {
+                var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, page.Url);
+                if (evidence != null)
+                {
+                    page.Document = evidence.Document;
+                    attached = true;
+                }
+            }
+            if (page.Document?.Rendered is { } rendered)
+            {
+                var observed = rendered
+                    .Embedded.Where(e => e.Name == "iframe")
+                    .Select(e => EmbeddedVideo(e.Value))
+                    .OfType<string>()
+                    .Distinct()
+                    .ToList();
+                if (
+                    rendered.Study.Any(e =>
+                        e.Kind == "media" && e.Values.GetValueOrDefault("kind") == "video"
+                    )
                 )
-            )
-                observed.Add("HTML video element");
-            if (observed.Count > 0)
-                report.Add(
-                    14,
-                    page.Url,
-                    run.CrawledAt,
-                    Inapplicable,
-                    "rendered page",
-                    $"{string.Join(", ", observed)} observed; owner has not designated a watch-page goal."
-                );
+                    observed.Add("HTML video element");
+                if (observed.Count > 0)
+                    report.Add(
+                        14,
+                        page.Url,
+                        run.CrawledAt,
+                        Inapplicable,
+                        "rendered page",
+                        $"{string.Join(", ", observed)} observed; owner has not designated a watch-page goal."
+                    );
+            }
+            if (attached)
+                page.Document = null;
         }
         foreach (var a in plan.Aliases)
         {
@@ -212,10 +241,22 @@ internal static class ContentChecks
                 )
         )
         {
-            var overlay = pages
-                .GetValueOrDefault(r.FinalUrl)
+            var overlayPage = pages.GetValueOrDefault(r.FinalUrl);
+            var attachedOverlay = false;
+            if (overlayPage != null && overlayPage.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+            {
+                var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, overlayPage.Url);
+                if (evidence != null)
+                {
+                    overlayPage.Document = evidence.Document;
+                    attachedOverlay = true;
+                }
+            }
+            var overlay = overlayPage
                 ?.Document?.Rendered?.Study.FirstOrDefault(e => e.Kind == "viewport")
                 ?.Values.GetValueOrDefault("maxOverlayFraction");
+            if (attachedOverlay && overlayPage != null)
+                overlayPage.Document = null;
             var overlayReference =
                 r.Ads.Any(ad => ad.Position is "fixed" or "sticky")
                 && double.TryParse(

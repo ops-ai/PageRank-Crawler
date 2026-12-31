@@ -24,17 +24,19 @@ internal static class PhaseTwoReport
 
     internal static IEnumerable<(string Page, EvidenceRecord Record)> Records(RunSnapshot run)
     {
+        var evidence = Reporting.SnapshotEvidence.For(run);
         foreach (var record in run.Study)
             yield return (run.Host, record);
         foreach (var page in run.Pages)
         {
-            foreach (var record in page.Study)
+            foreach (var record in evidence.Study(page))
                 yield return (page.Url, record);
-            if (page.Document?.Raw != null)
-                foreach (var record in page.Document.Raw.Study)
+            var document = evidence.Document(page);
+            if (document?.Raw != null)
+                foreach (var record in document.Raw.Study)
                     yield return (page.Url, record);
-            if (page.Document?.Rendered != null)
-                foreach (var record in page.Document.Rendered.Study)
+            if (document?.Rendered != null)
+                foreach (var record in document.Rendered.Study)
                     yield return (page.Url, record);
         }
     }

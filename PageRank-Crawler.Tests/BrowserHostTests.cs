@@ -92,8 +92,11 @@ public class BrowserHostTests
                 Path.Combine(Path.GetTempPath(), "pagerank-chrome-restart-" + Guid.NewGuid().ToString("N")),
                 CancellationToken.None);
 
-            Assert.Contains(crawl.Pages, page => page.Document?.Rendered != null);
-            Assert.True(crawl.Pages.Count(page => page.Document?.Rendered != null) >= 2);
+            var rendered = crawl.Pages
+                .Select(page => PageSpillStore.TryLoadPage(crawl.RunDirectory, page.Url) ?? page)
+                .Count(page => page.Document?.Rendered != null);
+            Assert.True(rendered >= 2);
+            Assert.All(crawl.Pages, page => Assert.Null(page.Document));
         }
         finally
         {

@@ -153,7 +153,7 @@ public class VisibilityBrowserTests
                 CancellationToken.None
             );
             var snapshot = new CrawlAnalyzer(cfg).Analyze(crawl, []);
-            VisibilityAnalysis.Apply(snapshot, plan);
+            VisibilityAnalysis.Apply(snapshot, plan, dir);
             var rows = snapshot.Visibility!.Findings;
             Assert.Contains(
                 rows,
@@ -204,7 +204,7 @@ public class VisibilityBrowserTests
             );
             plan.Profiles.Clear();
             store.Hours.Weekly["Monday"] = "closed";
-            VisibilityAnalysis.Apply(snapshot, plan);
+            VisibilityAnalysis.Apply(snapshot, plan, dir);
             Assert.Contains(
                 snapshot.Visibility!.Findings,
                 r =>

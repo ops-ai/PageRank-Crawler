@@ -23,8 +23,14 @@ public static class CrawlCommand
         var keywords = LoadKeywords(config, logger, report.KeywordFile);
         var crawl = await new CrawlRunner(config.Crawl, logger).RunAsync(start, runDirectory, cancellationToken).ConfigureAwait(false);
         var snapshot = new CrawlAnalyzer(config.Crawl).Analyze(crawl, keywords);
+        snapshot.EvidenceDirectory = runDirectory;
 
-        Visibility.VisibilityAnalysis.Apply(snapshot, config.Crawl.Visibility);
+        Visibility.VisibilityAnalysis.Apply(snapshot, config.Crawl.Visibility, runDirectory);
+        foreach (var page in snapshot.Pages)
+        {
+            page.Document = null;
+            page.Study = [];
+        }
         Imports.OptionalImports.Apply(snapshot, config.Crawl.Imports);
 
         var paths = RunSnapshotStore
@@ -33,7 +39,12 @@ public static class CrawlCommand
                 Path.GetFullPath(Path.GetDirectoryName(p)!) != Path.GetFullPath(runDirectory)
             )
             .TakeLast(8);
-        Evidence.PhaseTwoHistory.Apply(snapshot, ReadPrior());
+        Evidence.PhaseTwoHistory.Apply(snapshot, ReadPrior(), runDirectory);
+        foreach (var page in snapshot.Pages)
+        {
+            page.Document = null;
+            page.Study = [];
+        }
         IEnumerable<RunSnapshot> ReadPrior()
         {
             foreach (var path in paths)
@@ -42,7 +53,7 @@ public static class CrawlCommand
                 RunSnapshot previous;
                 try
                 {
-                    previous = RunSnapshotStore.Load(path);
+                    previous = RunSnapshotStore.Load(path, hydrateEvidence: false);
                 }
                 catch (Exception ex)
                     when (ex

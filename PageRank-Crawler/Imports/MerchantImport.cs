@@ -23,7 +23,7 @@ internal static partial class MerchantImport
     [GeneratedRegex(@"\s+", RegexOptions.NonBacktracking)]
     private static partial Regex Whitespace();
 
-    internal static List<MerchantObservation> Read(Stream input, IEnumerable<SnapshotPage> pages)
+    internal static List<MerchantObservation> Read(Stream input, IEnumerable<SnapshotPage> pages, string? evidenceDirectory = null)
     {
         using var csv = new TextFieldParser(input, Encoding.UTF8, true, true)
         {
@@ -90,7 +90,10 @@ internal static partial class MerchantImport
         {
             var matched = byUrl[landing.Key].ToArray();
             var page = matched.Length == 1 ? matched[0] : null;
-            var doc = page?.Document?.Rendered ?? page?.Document?.Raw;
+            var capture = page?.Document;
+            if (page != null && capture == null && !string.IsNullOrWhiteSpace(evidenceDirectory))
+                capture = Reporting.RunSnapshotStore.LoadPageEvidence(evidenceDirectory, page.Url)?.Document;
+            var doc = capture?.Rendered ?? capture?.Raw;
             var language = doc?.Language?.Trim().ToLowerInvariant();
             var sameLanguage = landing.Where(o => LanguageMatches(o.Language, language)).ToArray();
             // A language-neutral landing page shared by variants cannot identify the displayed offer.
@@ -105,6 +108,7 @@ internal static partial class MerchantImport
             {
                 var coverage = Coverage(
                     page,
+                    capture,
                     matched.Length,
                     landing.Key,
                     eligible.Contains(offer),
@@ -138,6 +142,7 @@ internal static partial class MerchantImport
 
     private static string Coverage(
         SnapshotPage? page,
+        DocumentCapture? capture,
         int matches,
         string landing,
         bool eligible,
@@ -146,11 +151,11 @@ internal static partial class MerchantImport
     {
         if (page == null)
             return matches == 0 ? "unmatched landing URL" : "ambiguous landing URL";
-        if (page.StatusCode is < 200 or >= 300 || page.Document == null)
+        if (page.StatusCode is < 200 or >= 300 || capture == null)
             return "landing content unavailable";
         if (
-            page.Document.Rendered == null
-            && (page.Document.Raw == null || page.Http?.TextTruncated == true)
+            capture.Rendered == null
+            && (capture.Raw == null || page.Http?.TextTruncated == true)
         )
             return "landing content unavailable";
         if (
@@ -164,7 +169,7 @@ internal static partial class MerchantImport
         if (
             new Uri(landing).Fragment.Length > 0
             && (
-                OptionalImports.WebUrl(page.Document.BrowserUrl) is not { } observed
+                OptionalImports.WebUrl(capture.BrowserUrl) is not { } observed
                 || observed.AbsoluteUri != landing
             )
         )
