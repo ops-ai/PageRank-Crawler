@@ -190,18 +190,6 @@ public sealed class CrawlRunner
         };
     }
 
-    private static PageSnapshot Persist(string runDirectory, PageSnapshot full)
-    {
-        if (File.Exists(PageSpillStore.PathFor(runDirectory, full.Url)) || full.Document != null || full.Study.Count > 0
-            || full.VisibilityRenders.Count > 0 || full.Http != null || full.RobotsDecision != null || full.Navigation != null)
-        {
-            PageSpillStore.Write(runDirectory, full);
-            return PageSpillStore.Compact(full);
-        }
-
-        return PageSpillStore.Compact(full);
-    }
-
     private async Task WorkAsync(
         int workerId,
         Frontier frontier,
@@ -257,14 +245,18 @@ public sealed class CrawlRunner
                     foreach (var render in snapshot.VisibilityRenders)
                         renderSamples.Add((snapshot.Url, render));
                     snapshot.VisibilityRenders.Clear();
-                    var compact = Spill(runDirectory, snapshot);
+                    var compact = PageSpillStore.Compact(snapshot);
                     if (snapshot.Url == item.Url && visibilityTargets.Contains(item.Url))
                     {
+                        PageSpillStore.Write(runDirectory, snapshot);
                         saved[item.Url] = compact;
                         content = compact;
                     }
                     else if (saved.TryAdd(snapshot.Url, compact))
+                    {
+                        PageSpillStore.Write(runDirectory, snapshot);
                         content = compact;
+                    }
                     frontier.MarkSeen(snapshot.Url);
                 }
 
@@ -296,10 +288,10 @@ public sealed class CrawlRunner
         _logger.LogInformation("Worker {Worker} finished", workerId);
     }
 
-    private static PageSnapshot Spill(string runDirectory, PageSnapshot snapshot)
+    private static PageSnapshot Persist(string runDirectory, PageSnapshot full)
     {
-        PageSpillStore.Write(runDirectory, snapshot);
-        return PageSpillStore.Compact(snapshot);
+        PageSpillStore.Write(runDirectory, full);
+        return PageSpillStore.Compact(full);
     }
 
     private static void Enqueue(Frontier frontier, UrlNormalizer normalizer, List<Regex> include, List<Regex> exclude, string url, int depth)

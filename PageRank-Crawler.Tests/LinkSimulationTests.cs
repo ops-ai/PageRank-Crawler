@@ -1,6 +1,7 @@
 using System.Text.Json;
 using OfficeOpenXml;
 using PageRank_Crawler.Analysis;
+using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
 
@@ -112,6 +113,24 @@ public class LinkSimulationTests
         var candidate = Assert.Single(AuthoritySimulation.Build(run, inputs).Candidates.Adds);
         Assert.Equal(Sdk, candidate.Edit.From);
         Assert.Contains("configuration", candidate.Evidence);
+    }
+
+    [Fact]
+    public void Compact_sidecars_still_supply_passage_evidence_for_link_candidates()
+    {
+        var run = Site();
+        run.Pages[1].Document = new() { Rendered = new() { Regions = [new("main", "Use feature flags in your application")] } };
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            PageSpillStore.Write(folder.FullName, run.Pages[1]);
+            run.Pages[1].Document = null;
+            run.EvidenceDirectory = folder.FullName;
+            var candidate = Assert.Single(AuthoritySimulation.Build(run, Plan()).Candidates.Adds, a => a.Edit.From == Sdk);
+            Assert.Equal(Guide, candidate.Edit.To);
+            Assert.Contains("main", candidate.Evidence, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { folder.Delete(true); }
     }
 
     [Fact]
