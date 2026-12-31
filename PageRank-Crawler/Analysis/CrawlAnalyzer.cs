@@ -58,10 +58,13 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         IssuePrioritizer.Apply(snapshot);
 
         PersistEvidence(snapshot, crawl, evidence);
-        foreach (var page in snapshot.Pages)
+        if (!string.IsNullOrWhiteSpace(crawl.RunDirectory))
         {
-            page.Document = null;
-            page.Study = [];
+            foreach (var page in snapshot.Pages)
+            {
+                page.Document = null;
+                page.Study = [];
+            }
         }
 
         return snapshot;

@@ -60,6 +60,25 @@ public class PageSpillStoreTests : IDisposable
     }
 
     [Fact]
+    public void Analysis_without_a_run_directory_keeps_inline_document_evidence()
+    {
+        var full = SamplePage();
+        full.StatusCode = 200;
+        full.WordCount = 2;
+        var crawl = new CrawlResult
+        {
+            StartUrl = full.Url,
+            Host = "example.com",
+            Pages = [full]
+        };
+
+        var snapshot = new CrawlAnalyzer(new()).Analyze(crawl, []);
+
+        Assert.Equal("raw-html", Assert.Single(snapshot.Pages).Document?.Raw?.Language);
+        Assert.Contains(snapshot.Pages[0].Study, row => row.Kind == "study-row");
+    }
+
+    [Fact]
     public void Analysis_of_a_spilled_crawl_does_not_require_documents_on_crawl_pages()
     {
         var full = SamplePage();
@@ -95,6 +114,7 @@ public class PageSpillStoreTests : IDisposable
         {
             Host = "example.com",
             StartUrl = "https://example.com/",
+            CrawledAt = DateTimeOffset.UnixEpoch,
             Pages =
             [
                 new SnapshotPage
@@ -127,6 +147,28 @@ public class PageSpillStoreTests : IDisposable
         await RunSnapshotStore.SaveAsync(snapshot, stamped, default);
         var latest = RunSnapshotStore.Load(Path.Combine(host, "latest.json"));
         Assert.Equal("en", latest.Pages[0].Document?.Raw?.Language);
+
+        var newer = Path.Combine(host, "20260102-000000");
+        Directory.CreateDirectory(newer);
+        var newerSnapshot = new RunSnapshot
+        {
+            Host = "example.com",
+            StartUrl = "https://example.com/",
+            CrawledAt = snapshot.CrawledAt.AddDays(1),
+            Pages =
+            [
+                new SnapshotPage
+                {
+                    Url = "https://example.com/",
+                    Title = "Newer",
+                    Document = new DocumentCapture { Raw = new DocumentEvidence { Language = "de" } }
+                }
+            ]
+        };
+        await RunSnapshotStore.SaveAsync(newerSnapshot, newer, default, updateLatest: false);
+        var retained = RunSnapshotStore.Load(Path.Combine(host, "latest.json"));
+        Assert.Equal("en", retained.Pages[0].Document?.Raw?.Language);
+        Assert.Equal(stamped, retained.EvidenceDirectory);
 
         var legacy = Path.Combine(_directory, "legacy");
         Directory.CreateDirectory(legacy);
@@ -210,6 +252,44 @@ public class PageSpillStoreTests : IDisposable
         Assert.Null(Assert.Single(compact.Pages).Document);
         Assert.Empty(compact.Pages[0].Study);
         File.Delete(Path.GetFullPath(host + ".xlsx"));
+    }
+
+    [Fact]
+    public void Query_coverage_ignores_successful_pages_without_a_captured_representation()
+    {
+        var snapshot = new RunSnapshot
+        {
+            EvidenceVersion = "v1",
+            Pages =
+            [
+                new SnapshotPage
+                {
+                    Url = "https://example.com/file.pdf",
+                    StatusCode = 200,
+                    Title = "Brochure",
+                    MetaDescription = "Download the brochure",
+                    Diagnostics = new() { Representation = null }
+                },
+                new SnapshotPage
+                {
+                    Url = "https://example.com/",
+                    StatusCode = 200,
+                    Title = "Premier puppies",
+                    MetaDescription = "Healthy puppies",
+                    Diagnostics = new() { Representation = "raw" }
+                }
+            ],
+            Queries =
+            [
+                new() { Page = "https://example.com/file.pdf", Query = "brochure", Impressions = 40 },
+                new() { Page = "https://example.com/", Query = "puppies", Impressions = 10 }
+            ]
+        };
+
+        SearchCoverage.Update(snapshot);
+
+        Assert.DoesNotContain(snapshot.QueryCoverage, row => row.Page.EndsWith(".pdf", StringComparison.Ordinal));
+        Assert.Contains(snapshot.QueryCoverage, row => row.Page == "https://example.com/");
     }
 
     private static PageSnapshot SamplePage()

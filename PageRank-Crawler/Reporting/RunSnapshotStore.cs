@@ -80,11 +80,22 @@ public static class RunSnapshotStore
             || !Directory.Exists(directory))
             return directory;
 
-        var newest = Directory.GetDirectories(directory)
+        var runs = Directory.GetDirectories(directory)
             .Where(run => File.Exists(Path.Combine(run, "snapshot.json")))
             .OrderBy(run => Path.GetFileName(run), StringComparer.Ordinal)
-            .LastOrDefault();
-        return newest ?? directory;
+            .ToArray();
+        if (TryReadIdentity(snapshotPath, out var startUrl, out var crawledAt))
+        {
+            foreach (var run in runs.Reverse())
+            {
+                if (TryReadIdentity(Path.Combine(run, "snapshot.json"), out var runStart, out var runCrawled)
+                    && runCrawled == crawledAt
+                    && string.Equals(runStart, startUrl, StringComparison.Ordinal))
+                    return run;
+            }
+        }
+
+        return runs.LastOrDefault() ?? directory;
     }
 
     public static string? Latest(string runsDirectory, string? host)
@@ -256,5 +267,26 @@ public static class RunSnapshotStore
         compact.Document = null;
         compact.Study = [];
         return compact;
+    }
+
+    private static bool TryReadIdentity(string snapshotPath, out string startUrl, out DateTimeOffset crawledAt)
+    {
+        startUrl = "";
+        crawledAt = default;
+        try
+        {
+            using var stream = File.OpenRead(snapshotPath);
+            var snapshot = JsonSerializer.Deserialize<RunSnapshot>(stream, JsonOptions);
+            if (snapshot == null || snapshot.CrawledAt == default || string.IsNullOrWhiteSpace(snapshot.StartUrl))
+                return false;
+
+            startUrl = snapshot.StartUrl;
+            crawledAt = snapshot.CrawledAt;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidDataException)
+        {
+            return false;
+        }
     }
 }
