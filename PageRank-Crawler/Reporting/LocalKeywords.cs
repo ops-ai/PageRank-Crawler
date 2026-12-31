@@ -66,7 +66,8 @@ internal sealed class LocalKeywords
     {
         // A city can occur in the address inventory even when it has no mapped
         // neighborhoods. Reserve the whole city name before matching any area.
-        var addresses = run.Pages.SelectMany(p => p.Study).Where(r => r.Kind == "address")
+        var evidence = SnapshotEvidence.For(run);
+        var addresses = run.Pages.SelectMany(p => evidence.Study(p)).Where(r => r.Kind == "address")
             .Select(r => new CityMarket(r.Values.GetValueOrDefault("locality", ""),
                 r.Values.GetValueOrDefault("region", ""), r.Values.GetValueOrDefault("countryCode", "")))
             .Where(m => m.City.Length > 0 && m.Region.Length > 0 && m.Country.Length > 0);

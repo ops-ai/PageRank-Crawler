@@ -1,4 +1,5 @@
 using PageRank_Crawler.Analysis;
+using PageRank_Crawler.Configuration;
 using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
@@ -147,6 +148,66 @@ public class PageSpillStoreTests : IDisposable
         Assert.Equal("fr", legacyLoaded.Pages[0].Document?.Raw?.Language);
         Assert.Equal("legacy", Assert.Single(legacyLoaded.Pages[0].Study).Kind);
         Assert.False(Directory.Exists(Path.Combine(legacy, "pages")));
+    }
+
+    [Fact]
+    public async Task Publication_and_replay_build_a_workbook_from_compact_sidecars()
+    {
+        var host = "example.com";
+        var stamp = "20260101-000000";
+        var run = Path.Combine(_directory, host, stamp);
+        Directory.CreateDirectory(run);
+        var page = SamplePage();
+        page.StatusCode = 200;
+        page.WordCount = 2;
+        PageSpillStore.Write(run, page);
+        var snapshot = new RunSnapshot
+        {
+            Host = host,
+            StartUrl = page.Url,
+            EvidenceVersion = "v1",
+            PhaseTwoVersion = "v1",
+            EvidenceDirectory = run,
+            Pages =
+            [
+                new SnapshotPage
+                {
+                    Url = page.Url,
+                    FinalUrl = page.FinalUrl,
+                    StatusCode = 200,
+                    Indexable = true,
+                    Title = page.Title,
+                    Diagnostics = new() { Representation = "raw" }
+                }
+            ]
+        };
+
+        await ReportPublisher.SaveAndPublishAsync(
+            snapshot,
+            _directory,
+            run,
+            new(LocationMode.Off),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            default);
+
+        Assert.Null(Assert.Single(snapshot.Pages).Document);
+        Assert.Empty(snapshot.Pages[0].Study);
+        var published = Path.Combine(run, host + ".xlsx");
+        Assert.True(File.Exists(published));
+        using (var book = new OfficeOpenXml.ExcelPackage(new FileInfo(published)))
+        {
+            var summary = book.Workbook.Worksheets["Crawl Summary"];
+            var captured = summary.Cells.First(cell => cell.Text == "Pages with captured documents");
+            Assert.Equal("1", summary.Cells[captured.Start.Row, captured.Start.Column + 1].Text);
+        }
+
+        var replay = Path.Combine(_directory, "replay.xlsx");
+        ReportPublisher.Replay(Path.Combine(run, "snapshot.json"), replay, new(LocationMode.Off), _directory, default);
+        Assert.True(File.Exists(replay));
+        var compact = RunSnapshotStore.Load(Path.Combine(run, "snapshot.json"), hydrateEvidence: false);
+        Assert.Null(Assert.Single(compact.Pages).Document);
+        Assert.Empty(compact.Pages[0].Study);
+        File.Delete(Path.GetFullPath(host + ".xlsx"));
     }
 
     private static PageSnapshot SamplePage()

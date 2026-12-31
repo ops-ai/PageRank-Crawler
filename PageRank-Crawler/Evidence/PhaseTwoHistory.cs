@@ -59,29 +59,40 @@ internal static class PhaseTwoHistory
             var links = snapshot.Links.ToLookup(x => x.From, StringComparer.Ordinal);
             foreach (var p in snapshot.Pages)
             {
-                if (ReferenceEquals(snapshot, current) && p.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+                var directory = ReferenceEquals(snapshot, current) ? runDirectory : snapshot.EvidenceDirectory;
+                var attached = false;
+                if (p.Document == null && !string.IsNullOrWhiteSpace(directory))
                 {
-                    var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, p.Url);
+                    var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(directory, p.Url);
                     if (evidence != null)
                     {
                         p.Document = evidence.Document;
                         if (p.Study.Count == 0)
                             p.Study = [.. evidence.Study];
+                        attached = true;
                     }
                 }
                 var doc = p.Document?.Rendered ?? p.Document?.Raw;
                 if (p.StatusCode is < 200 or >= 300 || doc == null)
                 {
                     gaps[p.Url] = gaps.GetValueOrDefault(p.Url) + 1;
-                    if (ReferenceEquals(snapshot, current) && !string.IsNullOrWhiteSpace(runDirectory))
+                    if (attached)
+                    {
                         p.Document = null;
+                        if (!ReferenceEquals(snapshot, current))
+                            p.Study = [];
+                    }
                     continue;
                 }
                 var fp = p.Study.FirstOrDefault(r => r.Kind == "fingerprint");
                 if (fp == null)
                 {
-                    if (ReferenceEquals(snapshot, current) && !string.IsNullOrWhiteSpace(runDirectory))
+                    if (attached)
+                    {
                         p.Document = null;
+                        if (!ReferenceEquals(snapshot, current))
+                            p.Study = [];
+                    }
                     continue;
                 }
                 var at = p.Http?.StartedAt ?? snapshot.CrawledAt;
@@ -90,7 +101,14 @@ internal static class PhaseTwoHistory
                     && currentTimes.TryGetValue(p.Url, out var currentTime)
                     && at >= currentTime
                 )
+                {
+                    if (attached)
+                    {
+                        p.Document = null;
+                        p.Study = [];
+                    }
                     continue;
+                }
                 if (!timelines.TryGetValue(p.Url, out var series))
                     timelines[p.Url] = series = [];
                 var sample = new Sample(
@@ -146,9 +164,11 @@ internal static class PhaseTwoHistory
                     )
                 )
                     Earliest(contentFirst, a.Values["sha256"], at);
-                if (ReferenceEquals(snapshot, current) && !string.IsNullOrWhiteSpace(runDirectory))
+                if (attached)
                 {
                     p.Document = null;
+                    if (!ReferenceEquals(snapshot, current))
+                        p.Study = [];
                 }
             }
         }

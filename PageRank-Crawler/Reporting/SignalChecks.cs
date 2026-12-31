@@ -16,33 +16,34 @@ internal static class SignalChecks
 
     internal static IReadOnlyList<Finding> Build(RunSnapshot run)
     {
+        var evidence = SnapshotEvidence.For(run);
         var pages = run.Pages.Where(Captured).ToDictionary(p => p.Url);
         var rows = new List<FindingEvidence>();
         foreach (var page in pages.Values)
         {
             var template = page.Diagnostics?.Template is { Length: > 0 } t ? t : page.Url;
-            if (CanRecheck(Loss, page) && page.RawWordCount >= 100 && page.WordCount <= page.RawWordCount / 4)
+            if (CanRecheck(Loss, page, evidence) && page.RawWordCount >= 100 && page.WordCount <= page.RawWordCount / 4)
                 rows.Add(Row(page, Loss, template, $"Raw HTML {page.RawWordCount} words → rendered {page.WordCount} words",
                     "HTML and browser word counts", "Hidden navigation and deferred content can explain a difference. Verify the main copy."));
 
-            if (CanRecheck(Robots, page) && PageExtractor.HasDirective(page.RawMetaRobots, "noindex") !=
+            if (CanRecheck(Robots, page, evidence) && PageExtractor.HasDirective(page.RawMetaRobots, "noindex") !=
                 PageExtractor.HasDirective(page.MetaRobots, "noindex"))
                 rows.Add(Row(page, Robots, template,
                     $"Raw HTML [{page.RawMetaRobots}] → rendered [{page.MetaRobots}]",
                     "Robots meta tags", "A blank tag means no captured directive. Confirm the intended audience and HTTP headers."));
 
-            if (CanRecheck(Description, page))
+            if (CanRecheck(Description, page, evidence))
                 rows.Add(Row(page, Description, Normalize(page.MetaDescription), page.MetaDescription,
                     "Meta description", "Shared copy can be intentional. Search snippets can differ."));
 
-            if (CanRecheck(Language, page))
+            if (CanRecheck(Language, page, evidence))
                 foreach (var edge in page.Diagnostics!.Alternates
                     .Where(a => a.State == "return link not observed" && !string.IsNullOrWhiteSpace(a.Language))
                     .DistinctBy(a => (a.Target, a.Language)))
                 {
                     if (edge.Target == page.Url || !pages.TryGetValue(edge.Target, out var other) ||
-                        !CanRecheck(Language, other) || other.Study.Any(r => r.Kind == "alternate" && r.Subject == page.Url) ||
-                        !page.Study.Any(r => r.Kind == "alternate" && r.Subject == edge.Target &&
+                        !CanRecheck(Language, other, evidence) || evidence.Study(other).Any(r => r.Kind == "alternate" && r.Subject == page.Url) ||
+                        !evidence.Study(page).Any(r => r.Kind == "alternate" && r.Subject == edge.Target &&
                             r.Values.GetValueOrDefault("language") == edge.Language &&
                             r.Source is "raw HTML" or "rendered DOM")) continue;
                     rows.Add(Row(page, Language, edge.Target, $"{edge.Language} alternate lacks an observed return link",
@@ -64,7 +65,7 @@ internal static class SignalChecks
             }
         }
 
-        foreach (var cluster in pages.Values.Select(Location).OfType<LocalPage>()
+        foreach (var cluster in pages.Values.Select(page => Location(page, evidence)).OfType<LocalPage>()
                      .Where(p => p.Funnel != null).GroupBy(p => (p.Subject, p.Main, p.Body, p.Funnel)))
         {
             // A common template, city or checkout is insufficient. The complete visible copy
@@ -116,10 +117,12 @@ internal static class SignalChecks
         page is { StatusCode: 200, RobotsAllowed: true, GscOnly: false, Error: "", Url.Length: > 0 } &&
         (page.FinalUrl == "" || page.FinalUrl == page.Url);
 
-    internal static bool CanRecheck(string family, SnapshotPage page)
+    internal static bool CanRecheck(string family, SnapshotPage page, SnapshotEvidence? evidence = null)
     {
+        var document = evidence?.Document(page) ?? page.Document;
+        var study = evidence?.Study(page) ?? page.Study;
         if (!Captured(page) || page.Http is not { Status: 200, BodyTruncated: false, TextTruncated: false } ||
-            page.Document is not { Raw: { } raw, Rendered: { } rendered } doc || doc.BrowserUrl != page.Url)
+            document is not { Raw: { } raw, Rendered: { } rendered } doc || doc.BrowserUrl != page.Url)
             return false;
 
         return family switch
@@ -132,7 +135,7 @@ internal static class SignalChecks
                 !string.IsNullOrWhiteSpace(page.MetaDescription),
             Language => page.Indexable && !raw.SampleLimitReached && !rendered.SampleLimitReached &&
                 page.Diagnostics?.Alternates?.All(a => a?.Target is { Length: > 0 } && a.State is "reciprocal" or "return link not observed" or "unobserved") == true &&
-                page.Study?.All(r => r?.Values != null) == true,
+                study.All(r => r?.Values != null) == true,
             Doorway => page.Indexable && !page.CanonicalDiffers && page.Canonical == page.Url &&
                 doc.TokenComparisonPartial == false && !raw.SampleLimitReached && !rendered.SampleLimitReached &&
                 OptionalImports.WebUrl(page.Url) is { Query: "", Fragment: "" },
@@ -174,12 +177,13 @@ internal static class SignalChecks
 
     private sealed record LocalPage(SnapshotPage Page, string Subject, string Main, string Body, string? Funnel);
 
-    internal static bool CanRecheckLocation(SnapshotPage page, string subject) =>
-        Location(page)?.Subject == subject;
+    internal static bool CanRecheckLocation(SnapshotPage page, string subject, SnapshotEvidence? evidence = null) =>
+        Location(page, evidence)?.Subject == subject;
 
-    private static LocalPage? Location(SnapshotPage page)
+    private static LocalPage? Location(SnapshotPage page, SnapshotEvidence? evidence = null)
     {
-        if (!CanRecheck(Doorway, page) || page.Study is not { } study ||
+        var study = evidence?.Study(page) ?? page.Study;
+        if (!CanRecheck(Doorway, page, evidence) ||
             study.Any(r => r?.Values == null || r.Kind == null) || page.Diagnostics?.TextSample is not { Length: > 0 } body ||
             page.Diagnostics.Measures?.GetValueOrDefault("visibleTextUtf16Length") != body.Length)
             return null;
@@ -198,7 +202,7 @@ internal static class SignalChecks
         var market = Normalize($"{city}, {region}, {country}");
         var subject = $"{fields[0]} | {fields[1]} | {market}";
 
-        var rendered = page.Document!.Rendered!;
+        var rendered = (evidence?.Document(page) ?? page.Document)!.Rendered!;
         var mains = rendered.Regions?.Where(r => r?.Name is "main" or "role=main").ToArray();
         if (mains is not [{ Value: { Length: > 0 and < 1024 } main }] ||
             !body.Contains(main, StringComparison.Ordinal) || rendered.Anchors is not { Count: > 0 } anchors ||

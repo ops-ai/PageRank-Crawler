@@ -94,6 +94,7 @@ public static class ExcelReport
         using var stream = new FileStream(path, FileMode.CreateNew);
         using var package = new ExcelPackage(stream);
         var pages = snapshot.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
+        var evidence = SnapshotEvidence.For(snapshot);
         if (inputs.Search.Profile == AnalysisProfile.Quick)
         {
             var overview = package.Workbook.Worksheets.Add(WorkbookNavigation.Summary);
@@ -153,15 +154,19 @@ public static class ExcelReport
         AddRows("Page Stats", snapshot.Pages.Select(PageStatRow.From));
         if (snapshot.EvidenceVersion != null)
         {
-            AddRows("Crawl Evidence", snapshot.Pages.Where(p => p.Diagnostics != null).Select(p => new
+            AddRows("Crawl Evidence", snapshot.Pages.Where(p => p.Diagnostics != null).Select(p =>
             {
-                p.Url, p.Diagnostics!.Template, p.Diagnostics.Representation, p.Diagnostics.RegistrableDomain,
-                FetchStatus = p.Http?.Status, BodyBytes = p.Http?.DecodedBytesRead, BodyTruncated = p.Http?.BodyTruncated,
-                AddedTokens = p.Document?.NewRenderedTokens, SampleLimitReached = SiteDiagnostics.Effective(p.Document)?.SampleLimitReached,
-                Findings = string.Join(", ", p.Diagnostics.Findings),
-                RawSampleCapped = p.Document?.Raw?.SampleLimitReached,
-                RenderedSampleCapped = p.Document?.Rendered?.SampleLimitReached,
-                TokenComparisonPartial = p.Document?.TokenComparisonPartial, BrowserResponsesCapped = p.Document?.BrowserResponsesCapped
+                var document = evidence.Document(p);
+                return new
+                {
+                    p.Url, p.Diagnostics!.Template, p.Diagnostics.Representation, p.Diagnostics.RegistrableDomain,
+                    FetchStatus = p.Http?.Status, BodyBytes = p.Http?.DecodedBytesRead, BodyTruncated = p.Http?.BodyTruncated,
+                    AddedTokens = document?.NewRenderedTokens, SampleLimitReached = SiteDiagnostics.Effective(document)?.SampleLimitReached,
+                    Findings = string.Join(", ", p.Diagnostics.Findings),
+                    RawSampleCapped = document?.Raw?.SampleLimitReached,
+                    RenderedSampleCapped = document?.Rendered?.SampleLimitReached,
+                    TokenComparisonPartial = document?.TokenComparisonPartial, BrowserResponsesCapped = document?.BrowserResponsesCapped
+                };
             }));
             AddRows("Content", snapshot.Pages.Where(p => p.Diagnostics != null)
                 .SelectMany(p => p.Diagnostics!.Findings.Select(f => (p.Url, p.Diagnostics.Template, Finding:f)))
@@ -270,6 +275,7 @@ public static class ExcelReport
     private static void AddSummary(ExcelWorksheet sheet, RunSnapshot snapshot,
         Dictionary<string, int> unmeasured, NeighborhoodInputs inputs)
     {
+        var evidence = SnapshotEvidence.For(snapshot);
         sheet.TabColor = WorkbookNavigation.Navy;
         sheet.View.ShowGridLines = false;
         sheet.Column(1).Width = 40;
@@ -366,13 +372,13 @@ public static class ExcelReport
         if (snapshot.EvidenceVersion != null)
         {
             Line("Evidence catalog", snapshot.EvidenceVersion);
-            Line("Pages with captured documents", crawled.Count(p => p.Document != null));
-            Line("Pages with a capped document sample", crawled.Count(p => SiteDiagnostics.Effective(p.Document)?.SampleLimitReached == true));
+            Line("Pages with captured documents", crawled.Count(p => evidence.Document(p) != null));
+            Line("Pages with a capped document sample", crawled.Count(p => SiteDiagnostics.Effective(evidence.Document(p))?.SampleLimitReached == true));
             if (snapshot.Limits is { } limits)
                 Line("Configured crawl limits", $"{limits.MaxPages} URLs, depth {limits.MaxDepth}, {limits.MaxPerPattern} per URL pattern, {limits.PerDocumentSample} per DOM collection");
             Note("Field Reference lists snapshot paths and units. Missing observations are unavailable.");
             Line("Incomplete response bodies", crawled.Count(p => p.Http?.BodyTruncated == true));
-            Line("Incomplete token comparisons", crawled.Count(p => p.Document?.TokenComparisonPartial == true));
+            Line("Incomplete token comparisons", crawled.Count(p => evidence.Document(p)?.TokenComparisonPartial == true));
         }
         if (snapshot.PhaseTwoVersion != null)
         {
@@ -406,7 +412,7 @@ public static class ExcelReport
         }
         if (inputs.Mode == LocationMode.Cities)
             Note("Cities use structured address locality, region and country. Distances and municipal boundaries are not inferred.");
-        if (inputs.Mode != LocationMode.Off && inputs.Stores.Count == 0 && !snapshot.Pages.Any(p => p.Study.Any(r => r.Kind == "owner")))
+        if (inputs.Mode != LocationMode.Off && inputs.Stores.Count == 0 && !snapshot.Pages.Any(p => evidence.Study(p).Any(r => r.Kind == "owner")))
             Note("Store coverage uses crawl evidence only, plus any saved visibility checks. No independent store inventory supplied.");
         if (snapshot.OptionalImports == null) Note("Optional import coverage is unavailable for this snapshot.");
         if (snapshot.GscImported)

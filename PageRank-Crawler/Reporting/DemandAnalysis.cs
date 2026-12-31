@@ -107,7 +107,7 @@ internal sealed class DemandAnalysis
                     var overlap = Queries.Similarity(anchor, url);
                     var (finding, action) = Assess(term, lookup.GetValueOrDefault(anchor), lookup.GetValueOrDefault(url),
                         content, overlap, observedUrls,
-                        graph.Content.Features.GetValueOrDefault(anchor)?.Count ?? 0);
+                        graph.Content.Features.GetValueOrDefault(anchor)?.Count ?? 0, graph.Evidence);
                     comparisons.Add(new(anchor, url, reason, content, overlap, finding, action));
                 }
                 if (comparisons.Count == 0)
@@ -132,7 +132,7 @@ internal sealed class DemandAnalysis
     }
 
     private static (string Finding, string Action) Assess(DemandTerm term, SnapshotPage? left, SnapshotPage? right,
-        double? content, double? queries, HashSet<string> observed, int contentTerms)
+        double? content, double? queries, HashSet<string> observed, int contentTerms, SnapshotEvidence evidence)
     {
         if (left == null || right == null)
             return ("Incomplete crawl evidence", "Verify both destinations and redirects before comparing intent.");
@@ -140,7 +140,7 @@ internal sealed class DemandAnalysis
         var query = LocalKeywords.Words(term.Query);
         if (LocalKeywords.Contains(query, "near me") || LocalKeywords.Contains(query, "nearby") ||
             intent.Split(' ').Any(t => t is "local" or "location" or "locations" or "visit" or "store" or "stores") ||
-            left.Study.Concat(right.Study).Any(record => record.Kind == "address"))
+            evidence.Study(left).Concat(evidence.Study(right)).Any(record => record.Kind == "address"))
             return ("Shared local intent", "Check place, service area and unique local utility. Retain distinct locations.");
         var a = PageRole(left);
         var b = PageRole(right);

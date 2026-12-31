@@ -34,7 +34,7 @@ internal sealed record SearchInputs
             catch (JsonException ex) { throw new InvalidDataException("Invalid search plan JSON.", ex); }
         }
         plan = plan with { Profile = options.Profile };
-        var baseline = options.Baseline == null ? null : RunSnapshotStore.Load(options.Baseline);
+        var baseline = options.Baseline == null ? null : RunSnapshotStore.Load(options.Baseline, hydrateEvidence: false);
         if (baseline != null && (!Uri.TryCreate(baseline.StartUrl, UriKind.Absolute, out var origin)
             || origin.Scheme is not ("https" or "http") || baseline.Pages.Count == 0))
             throw new InvalidDataException("Use a production crawl snapshot as the launch baseline.");

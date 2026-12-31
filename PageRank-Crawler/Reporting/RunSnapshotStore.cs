@@ -39,8 +39,9 @@ public static class RunSnapshotStore
     {
         using var stream = File.OpenRead(path);
         var snapshot = JsonSerializer.Deserialize<RunSnapshot>(stream, JsonOptions) ?? throw new InvalidDataException($"Could not read {path}");
+        snapshot.EvidenceDirectory = EvidenceDirectory(path);
         if (hydrateEvidence)
-            Hydrate(snapshot, EvidenceDirectory(path));
+            Hydrate(snapshot, snapshot.EvidenceDirectory);
         return snapshot;
     }
 

@@ -490,4 +490,7 @@ public sealed class RunSnapshot
     public List<GscQueryRow> PropertyQueries { get; set; } = [];
     public List<GscQueryRow> PreviousPropertyQueries { get; set; } = [];
     public List<GscQueryRow> PreviousQueries { get; set; } = [];
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? EvidenceDirectory { get; set; }
 }

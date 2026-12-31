@@ -23,6 +23,7 @@ public static class CrawlCommand
         var keywords = LoadKeywords(config, logger, report.KeywordFile);
         var crawl = await new CrawlRunner(config.Crawl, logger).RunAsync(start, runDirectory, cancellationToken).ConfigureAwait(false);
         var snapshot = new CrawlAnalyzer(config.Crawl).Analyze(crawl, keywords);
+        snapshot.EvidenceDirectory = runDirectory;
 
         Visibility.VisibilityAnalysis.Apply(snapshot, config.Crawl.Visibility, runDirectory);
         foreach (var page in snapshot.Pages)
@@ -52,7 +53,7 @@ public static class CrawlCommand
                 RunSnapshot previous;
                 try
                 {
-                    previous = RunSnapshotStore.Load(path);
+                    previous = RunSnapshotStore.Load(path, hydrateEvidence: false);
                 }
                 catch (Exception ex)
                     when (ex

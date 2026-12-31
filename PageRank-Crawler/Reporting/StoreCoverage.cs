@@ -49,6 +49,7 @@ internal static class StoreCoverage
     internal static IReadOnlyList<StoreSite> Build(RunSnapshot run, NeighborhoodInputs inputs, bool cities = false)
     {
         inputs.ValidateTargets(run);
+        var evidence = SnapshotEvidence.For(run);
         var rows = new Dictionary<string, Candidate>();
         Candidate At(string url)
         {
@@ -89,10 +90,10 @@ internal static class StoreCoverage
             }
         }
         foreach (var page in run.Pages)
-            if (rows.ContainsKey(page.Url) || page.Study.Any(r => r.Kind is "owner" or "location" or "locationGeo"))
+            if (rows.ContainsKey(page.Url) || evidence.Study(page).Any(r => r.Kind is "owner" or "location" or "locationGeo"))
                 At(page.Url).Page = page;
 
-        foreach (var row in rows.Values) ReadPage(run, row, cities);
+        foreach (var row in rows.Values) ReadPage(run, row, cities, evidence);
         // A noncanonical page can carry the only saved owner or closure evidence.
         foreach (var row in rows.Values)
         {
@@ -153,9 +154,10 @@ internal static class StoreCoverage
         return sites;
     }
 
-    internal static IEnumerable<string> PageStatus(SnapshotPage page)
+    internal static IEnumerable<string> PageStatus(SnapshotPage page, SnapshotEvidence? evidence = null)
     {
-        var headings = (page.Document?.Raw?.Headings ?? []).Concat(page.Document?.Rendered?.Headings ?? [])
+        var document = evidence?.Document(page) ?? page.Document;
+        var headings = (document?.Raw?.Headings ?? []).Concat(document?.Rendered?.Headings ?? [])
             .Select(h => h.Value).Append(page.Title).Append(page.H1);
         return StatusLabels(headings.Select(ForThisStore));
 
@@ -214,7 +216,7 @@ internal static class StoreCoverage
         foreach (var row in group) row.Ids.Add(id);
     }
 
-    private static void ReadPage(RunSnapshot run, Candidate row, bool cities)
+    private static void ReadPage(RunSnapshot run, Candidate row, bool cities, SnapshotEvidence evidence)
     {
         if (row.Store is { } store)
         {
@@ -227,10 +229,11 @@ internal static class StoreCoverage
             return;
         }
 
-        var owners = page.Study.Where(r => r.Kind == "owner").ToList();
-        var locations = page.Study.Where(r => r.Kind == "location").ToList();
-        var geo = page.Study.Where(r => r.Kind == "locationGeo").ToList();
-        var addresses = page.Study.Where(r => r.Kind == "address").ToList();
+        var study = evidence.Study(page);
+        var owners = study.Where(r => r.Kind == "owner").ToList();
+        var locations = study.Where(r => r.Kind == "location").ToList();
+        var geo = study.Where(r => r.Kind == "locationGeo").ToList();
+        var addresses = study.Where(r => r.Kind == "address").ToList();
         if (owners.Count == 0 && row.Store == null) row.Sources.Add("Crawl only");
         foreach (var record in owners.Concat(locations).Concat(geo).Concat(addresses))
             if (record.Source.Length > 0) row.Sources.Add(record.Source);
@@ -248,10 +251,10 @@ internal static class StoreCoverage
 
         bool UnownedPage() => owners.Count == 0 && row.Ids.Count == 0 &&
             run.Visibility?.StoreUrls.Contains(row.Url) != true && row.StatusHolds.Count == 0;
-        if (cities) row.StatusHolds.UnionWith(PageStatus(page));
+        if (cities) row.StatusHolds.UnionWith(PageStatus(page, evidence));
         if (cities && locations.Count > 0)
         {
-            var organizations = page.Study.Where(r => r.Kind == "entity" &&
+            var organizations = study.Where(r => r.Kind == "entity" &&
                 Value(r, "type").Equals("Organization", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (organizations.Length > 0)
             {
@@ -264,7 +267,7 @@ internal static class StoreCoverage
                     row.Failure = addresses.Count == 0 ? "Organization markup only" : "Organization address only";
                     return;
                 }
-                KeepBranchChildren(page, locations, addresses, geo);
+                KeepBranchChildren(page, locations, addresses, geo, evidence);
             }
         }
         var names = locations.Select(l => Value(l, "name")).Where(n => n.Length > 0)
@@ -283,7 +286,7 @@ internal static class StoreCoverage
         row.DisplayName = names.FirstOrDefault() ?? "";
         if (streets.Length == 1) row.AddAddress(streets[0]);
         if (row.Addresses.Count > 1) row.Holds.Add("Conflicting addresses");
-        if (!cities) row.StatusHolds.UnionWith(PageStatus(page));
+        if (!cities) row.StatusHolds.UnionWith(PageStatus(page, evidence));
         if (!NeighborhoodInputs.Internal(run, row.Url)) row.Failure = "External or unsafe URL";
         else if (page.GscOnly || page.StatusCode != 200) row.Failure = $"No HTTP 200 page ({page.StatusCode})";
         else if (!page.Indexable) row.Failure = "Not indexable";
@@ -302,10 +305,11 @@ internal static class StoreCoverage
     // Subject paths can repeat in raw and rendered markup. Resolve each parent in
     // its own document and keep only evidence directly attributed to a branch.
     private static void KeepBranchChildren(SnapshotPage page, List<EvidenceRecord> branches,
-        List<EvidenceRecord> addresses, List<EvidenceRecord> geo)
+        List<EvidenceRecord> addresses, List<EvidenceRecord> geo, SnapshotEvidence evidence)
     {
         var children = new HashSet<(string Subject, string Source)>();
-        foreach (var document in new[] { page.Document?.Raw, page.Document?.Rendered })
+        var capture = evidence.Document(page);
+        foreach (var document in new[] { capture?.Raw, capture?.Rendered })
         {
             if (document == null) continue;
             var parents = document.Study.Where(r => r.Kind.StartsWith("schema.", StringComparison.Ordinal)

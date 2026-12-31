@@ -15,6 +15,7 @@ internal static class LaunchChecks
         IReadOnlyDictionary<string, string> redirects, IReadOnlyCollection<string> priorityUrls)
     {
         var pages = current.Pages.ToDictionary(p => p.Url, StringComparer.Ordinal);
+        var pageEvidence = SnapshotEvidence.For(current);
         var old = baseline?.Pages.Where(p => (p.Indexable || p.HasSearchPerformanceRow == true &&
                 (p.Clicks > 0 || p.Impressions > 0)) && NeighborhoodInputs.Internal(baseline, p.Url))
             .ToDictionary(p => p.Url, StringComparer.Ordinal) ?? [];
@@ -90,7 +91,7 @@ internal static class LaunchChecks
             else if (status == 200 && (tested != observed || hops.Count > 0))
                 notes.Add("Verify conflicting redirect evidence.");
 
-            var indexability = Indexability(destination);
+            var indexability = Indexability(destination, pageEvidence);
             if (indexability == "Unknown" && Status(destination) != null)
                 gaps.Add("Recheck the destination with a complete capture.");
             else if (indexability.StartsWith("Review", StringComparison.Ordinal))
@@ -105,7 +106,7 @@ internal static class LaunchChecks
                     path = "Unknown — no followed path observed";
                     gaps.Add("Verify crawl coverage and add a direct internal link from a reachable page if needed.");
                 }
-                (hours, services, directions) = Rendered(page);
+                (hours, services, directions) = Rendered(page, pageEvidence);
                 if (hours == "Unknown" || services == "Unknown" || directions == "Unknown")
                     gaps.Add("Inspect the rendered store page. Missing sample matches cannot establish absence.");
             }
@@ -142,12 +143,12 @@ internal static class LaunchChecks
     private static int? Status(SnapshotPage? page) =>
         page is { GscOnly: false, StatusCode: > 0 } ? page.StatusCode : null;
 
-    private static string Indexability(SnapshotPage? page)
+    private static string Indexability(SnapshotPage? page, SnapshotEvidence evidence)
     {
         if (page is { RobotsAllowed: false }) return "Review — robots blocked";
         if (page == null || Status(page) == null) return "Unknown";
         if (page.StatusCode != 200) return $"Review — HTTP {page.StatusCode}";
-        if (page.Document?.BrowserUrl is { Length: > 0 } url && url != page.Url)
+        if (evidence.Document(page)?.BrowserUrl is { Length: > 0 } url && url != page.Url)
             return $"Review — browser landed at {url}";
         if (page.CanonicalDiffers || page.Canonical.Length > 0 && page.Canonical != page.Url)
             return $"Review — canonical [{page.Canonical}], raw [{page.RawCanonical}]";
@@ -200,7 +201,7 @@ internal static class LaunchChecks
         @"\b(?:vacuums?|touchless|tire shine|ceramic coating|underbody wash|interior cleaning|wash packages?|detailing|full service wash|express wash packages?)\b", MatchOptions);
     private static readonly Regex Route = new(@"\b(?:directions|navigate|driving route)\b|/maps/dir/", MatchOptions);
 
-    private static (string Hours, string Services, string Directions) Rendered(SnapshotPage? page)
+    private static (string Hours, string Services, string Directions) Rendered(SnapshotPage? page, SnapshotEvidence evidence)
     {
         if (page is not { StatusCode: 200, GscOnly: false, RobotsAllowed: true } ||
             page.FinalUrl.Length > 0 && page.FinalUrl != page.Url)
@@ -209,8 +210,9 @@ internal static class LaunchChecks
         var samples = page.VisibilityRenders.Where(r => r.RequestUrl == page.Url && r.FinalUrl == page.Url
                 && r.Mode == "mobile" && r.Status == 200)
             .SelectMany(r => r.VisibleFacts).ToList();
-        var rendered = page.Document?.BrowserUrl is { Length: > 0 } browser && browser != page.Url
-            ? null : page.Document?.Rendered;
+        var document = evidence.Document(page);
+        var rendered = document?.BrowserUrl is { Length: > 0 } browser && browser != page.Url
+            ? null : document?.Rendered;
         if (rendered != null && page.Diagnostics is { Representation: "rendered", TextSample: { } text })
             samples.Add(text);
         var sections = rendered?.Sections.Where(s => s.HeightPx > 0 && s.Passage.Length > 0).ToArray() ?? [];

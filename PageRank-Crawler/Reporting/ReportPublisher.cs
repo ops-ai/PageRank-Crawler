@@ -46,7 +46,7 @@ internal static class ReportPublisher
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                RunSnapshotStore.Hydrate(run, runDirectory);
+                run.EvidenceDirectory = runDirectory;
                 Protect(report.Inventory, [current, archive]);
                 var inputs = Geography.Prepare(run, report, false, cancellationToken) with { Search = SearchInputs.Load(report, run) };
                 if (report.Mode == LocationMode.Neighborhoods)
@@ -79,7 +79,7 @@ internal static class ReportPublisher
         Protect(report.SearchPlan, [output]);
         Protect(report.Inventory, [output]);
         Protect(report.KeywordFile, [output]);
-        var run = RunSnapshotStore.Load(input);
+        var run = RunSnapshotStore.Load(input, hydrateEvidence: false);
         // The override belongs to the report, not the saved revision checked at commit.
         var original = report.KeywordFile == null ? null : Version(run);
         if (report.KeywordFile != null)

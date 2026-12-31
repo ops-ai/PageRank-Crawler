@@ -80,7 +80,7 @@ internal static class OptionalImports
         if (!string.IsNullOrWhiteSpace(files.Merchant))
         {
             using var input = Open(files.Merchant);
-            result.Offers = MerchantImport.Read(input, run.Pages);
+            result.Offers = MerchantImport.Read(input, run.Pages, run.EvidenceDirectory);
             result.MerchantFile = Path.GetFileName(files.Merchant);
         }
         run.OptionalImports = result;
