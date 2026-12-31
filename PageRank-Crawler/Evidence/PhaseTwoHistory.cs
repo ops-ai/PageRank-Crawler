@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
 
@@ -25,7 +26,7 @@ internal static class PhaseTwoHistory
         Dictionary<string, int> External
     );
 
-    internal static void Apply(RunSnapshot current, IEnumerable<RunSnapshot> previous)
+    internal static void Apply(RunSnapshot current, IEnumerable<RunSnapshot> previous, string? runDirectory = null)
     {
         var timelines = new Dictionary<string, List<Sample>>(StringComparer.Ordinal);
         var contentFirst = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
@@ -58,15 +59,31 @@ internal static class PhaseTwoHistory
             var links = snapshot.Links.ToLookup(x => x.From, StringComparer.Ordinal);
             foreach (var p in snapshot.Pages)
             {
+                if (ReferenceEquals(snapshot, current) && p.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+                {
+                    var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, p.Url);
+                    if (evidence != null)
+                    {
+                        p.Document = evidence.Document;
+                        if (p.Study.Count == 0)
+                            p.Study = [.. evidence.Study];
+                    }
+                }
                 var doc = p.Document?.Rendered ?? p.Document?.Raw;
                 if (p.StatusCode is < 200 or >= 300 || doc == null)
                 {
                     gaps[p.Url] = gaps.GetValueOrDefault(p.Url) + 1;
+                    if (ReferenceEquals(snapshot, current) && !string.IsNullOrWhiteSpace(runDirectory))
+                        p.Document = null;
                     continue;
                 }
                 var fp = p.Study.FirstOrDefault(r => r.Kind == "fingerprint");
                 if (fp == null)
+                {
+                    if (ReferenceEquals(snapshot, current) && !string.IsNullOrWhiteSpace(runDirectory))
+                        p.Document = null;
                     continue;
+                }
                 var at = p.Http?.StartedAt ?? snapshot.CrawledAt;
                 if (
                     !ReferenceEquals(snapshot, current)
@@ -129,6 +146,10 @@ internal static class PhaseTwoHistory
                     )
                 )
                     Earliest(contentFirst, a.Values["sha256"], at);
+                if (ReferenceEquals(snapshot, current) && !string.IsNullOrWhiteSpace(runDirectory))
+                {
+                    p.Document = null;
+                }
             }
         }
         var pages = current.Pages.ToDictionary(p => p.Url, StringComparer.Ordinal);
@@ -143,9 +164,20 @@ internal static class PhaseTwoHistory
         {
             if (
                 !pages.TryGetValue(url, out var page)
-                || page.Document == null
                 || page.StatusCode is < 200 or >= 300
             )
+                continue;
+            if (page.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+            {
+                var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, page.Url);
+                if (evidence != null)
+                {
+                    page.Document = evidence.Document;
+                    if (page.Study.Count == 0)
+                        page.Study = [.. evidence.Study];
+                }
+            }
+            if (page.Document == null)
                 continue;
             var series = all.OrderBy(s => s.Time).DistinctBy(s => s.Time).ToArray();
             var now = series[^1];
@@ -358,6 +390,12 @@ internal static class PhaseTwoHistory
                 )
             )
                 articles.Add(dates.Length > 0 ? dates.Max() : null);
+            if (!string.IsNullOrWhiteSpace(runDirectory))
+            {
+                PageSpillStore.Write(runDirectory, page);
+                page.Document = null;
+                page.Study = [];
+            }
         }
         var site = EvidenceRecord.At(
             "siteHistory",

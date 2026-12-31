@@ -5,11 +5,11 @@ namespace PageRank_Crawler.Analysis;
 
 internal static class CrossPageEvidence
 {
-    internal static void Apply(RunSnapshot run, UrlNormalizer urls)
+    internal static void Apply(RunSnapshot run, UrlNormalizer urls, Func<string, PageSnapshot> resolve)
     {
         var inbound = run.Links.ToLookup(l => l.To, StringComparer.Ordinal);
-        var documents = run.Pages.Where(p => SiteDiagnostics.Effective(p.Document) != null).ToArray();
-        var images = documents.SelectMany(p => SiteDiagnostics.Effective(p.Document)!.ImageOccurrences
+        var documents = run.Pages.Where(p => SiteDiagnostics.Effective(resolve(p.Url).Document) != null).ToArray();
+        var images = documents.SelectMany(p => SiteDiagnostics.Effective(resolve(p.Url).Document)!.ImageOccurrences
             .Select(i => (Target:urls.Normalize(i.Url), Source:p.Url))).ToLookup(x => x.Target, x => x.Source);
         run.ImageReferences = images.Where(g => g.Key != null).OrderBy(g => g.Key, StringComparer.Ordinal)
             .Select(g => { var sources = g.Distinct().Order(StringComparer.Ordinal).ToArray(); return new ImageReference(g.Key!, sources.Length, sources.Take(32).ToArray()); }).ToList();
@@ -28,6 +28,9 @@ internal static class CrossPageEvidence
             result.IndexableEdges = ranked.OrderByDescending(e => e.Weight).ThenBy(e => e.To, StringComparer.Ordinal).Take(32)
                 .Select(e => new RankEdgeShare(e.To, e.Weight, totalWeight, e.Weight / totalWeight)).ToList();
             var hosts = outgoing[page.Url].Select(e => new Uri(e.To).IdnHost).Distinct().Order(StringComparer.Ordinal).ToArray();
+            var loaded = resolve(page.Url);
+            page.Document = loaded.Document;
+            page.Http ??= loaded.Http;
             if (page.Document != null)
             {
                 result.OutgoingHosts = hosts.Take(32).ToList();
@@ -43,7 +46,11 @@ internal static class CrossPageEvidence
             if (page.Navigation is { Desktop: not null, Mobile: not null } nav)
                 result.Measures["distinctDesktopUrlsAtMobileDestination"] = paired[nav.Mobile].Distinct().Count();
             result.Measures["distinctIncomingDomains"] = refs.Select(l => DomainNames.Registrable(new Uri(l.From).IdnHost)).OfType<string>().Distinct().Count();
-            if (page.Document == null) continue;
+            if (page.Document == null)
+            {
+                page.Document = null;
+                continue;
+            }
             if (page.WordCount > 0)
                 result.Repetitions = keywords[page.Url].Where(k => k.BodyCount > 0).OrderByDescending(k => k.BodyCount).ThenBy(k => k.Keyword, StringComparer.Ordinal)
                     .Take(32).Select(k => new Repetition(k.Keyword, result.Template!, k.BodyCount, page.WordCount, (double)k.BodyCount / page.WordCount)).ToList();
@@ -82,6 +89,8 @@ internal static class CrossPageEvidence
                     result.ResourcePolicies.Add(new(page.Url, reply.Url, reply.Kind, reply.Robots, framing, reply.ParentOrigin, reply.FrameCommitted));
                 }
             }
+
+            page.Document = null;
         }
         foreach (var template in templates)
         {

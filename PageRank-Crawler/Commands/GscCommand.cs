@@ -19,7 +19,7 @@ public static class GscCommand
         var latest = RunSnapshotStore.Latest(CrawlCommand.RunsRoot(config), null)
             ?? throw new InvalidOperationException("No crawl snapshot was found. Run a crawl before importing Search Console data.");
 
-        var snapshot = RunSnapshotStore.Load(latest);
+        var snapshot = RunSnapshotStore.Load(latest, hydrateEvidence: false);
         if (snapshot.GraphEnvironment != null && snapshot.GraphEnvironment != config.Neo4j.Environment.Trim())
             throw new InvalidOperationException("Latest snapshot belongs to a different environment. Select the matching runs directory and Neo4j environment.");
         var original = ReportPublisher.Version(snapshot);

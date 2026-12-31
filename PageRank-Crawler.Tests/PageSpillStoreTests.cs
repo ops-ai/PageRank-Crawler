@@ -1,3 +1,4 @@
+using PageRank_Crawler.Analysis;
 using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 using PageRank_Crawler.Reporting;
@@ -52,9 +53,34 @@ public class PageSpillStoreTests : IDisposable
             RunDirectory = _directory,
             Pages = [PageSpillStore.Compact(full)]
         };
-        var reloaded = Assert.Single(PageSpillStore.Reload(crawl));
+        var reloaded = PageSpillStore.Resolve(crawl, crawl.Pages[0]);
         Assert.Equal("raw-html", reloaded.Document?.Raw?.Language);
         Assert.Null(crawl.Pages[0].Document);
+    }
+
+    [Fact]
+    public void Analysis_of_a_spilled_crawl_does_not_require_documents_on_crawl_pages()
+    {
+        var full = SamplePage();
+        full.StatusCode = 200;
+        full.WordCount = 2;
+        PageSpillStore.Write(_directory, full);
+        var crawl = new CrawlResult
+        {
+            StartUrl = full.Url,
+            Host = "example.com",
+            RunDirectory = _directory,
+            Pages = [PageSpillStore.Compact(full)]
+        };
+
+        var snapshot = new CrawlAnalyzer(new()).Analyze(crawl, []);
+
+        Assert.Null(crawl.Pages[0].Document);
+        Assert.Null(Assert.Single(snapshot.Pages).Document);
+        Assert.Empty(snapshot.Pages[0].Study);
+        Assert.NotNull(snapshot.Pages[0].Diagnostics);
+        var sidecar = PageSpillStore.TryLoadEvidence(_directory, full.Url);
+        Assert.Equal("raw-html", sidecar?.Document?.Raw?.Language);
     }
 
     [Fact]
@@ -90,6 +116,14 @@ public class PageSpillStoreTests : IDisposable
 
         var skipped = RunSnapshotStore.Load(snapshotPath, hydrateEvidence: false);
         Assert.Null(skipped.Pages[0].Document);
+        Assert.Empty(skipped.Pages[0].Study);
+
+        var host = Path.Combine(_directory, "host");
+        var stamped = Path.Combine(host, "20260101-000000");
+        Directory.CreateDirectory(stamped);
+        await RunSnapshotStore.SaveAsync(snapshot, stamped, default);
+        var latest = RunSnapshotStore.Load(Path.Combine(host, "latest.json"));
+        Assert.Equal("en", latest.Pages[0].Document?.Raw?.Language);
 
         var legacy = Path.Combine(_directory, "legacy");
         Directory.CreateDirectory(legacy);

@@ -8,7 +8,7 @@ internal static class SearchCoverage
     {
         snapshot.QueryCoverage.Clear();
         snapshot.TitleMatch.Clear();
-        var pages = snapshot.Pages.Where(p => !p.GscOnly && p.StatusCode is >= 200 and < 300 && (p.Document != null || snapshot.EvidenceVersion == null && (p.Title.Length > 0 || p.MetaDescription.Length > 0)))
+        var pages = snapshot.Pages.Where(p => !p.GscOnly && p.StatusCode is >= 200 and < 300 && (p.Document != null || p.Diagnostics != null || snapshot.EvidenceVersion == null && (p.Title.Length > 0 || p.MetaDescription.Length > 0)))
             .ToDictionary(p => p.Url, StringComparer.Ordinal);
         var components = pages.ToDictionary(e => e.Key, e =>
             (Title:TextTokens.Tokenize(e.Value.Title).ToHashSet(StringComparer.Ordinal),

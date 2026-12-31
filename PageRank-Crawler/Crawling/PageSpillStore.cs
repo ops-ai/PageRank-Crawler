@@ -57,15 +57,41 @@ public static class PageSpillStore
         return JsonSerializer.Deserialize<SnapshotPage>(stream, JsonOptions);
     }
 
-    public static IReadOnlyList<PageSnapshot> Reload(CrawlResult crawl)
+    public static PageSnapshot Resolve(CrawlResult crawl, PageSnapshot compact)
     {
-        if (string.IsNullOrWhiteSpace(crawl.RunDirectory)
-            || !Directory.Exists(PagesDirectory(crawl.RunDirectory)))
-            return crawl.Pages;
+        if (compact.Document != null || string.IsNullOrWhiteSpace(crawl.RunDirectory))
+            return compact;
 
-        return crawl.Pages
-            .Select(page => TryLoadPage(crawl.RunDirectory, page.Url) ?? page)
-            .ToList();
+        return TryLoadPage(crawl.RunDirectory, compact.Url) ?? compact;
+    }
+
+    public static SnapshotPage? TryLoadEvidence(string runDirectory, string url)
+    {
+        try
+        {
+            var snapshotPage = TryLoadSnapshotPage(runDirectory, url);
+            if (snapshotPage?.Document != null || snapshotPage?.Study.Count > 0)
+                return snapshotPage;
+        }
+        catch (JsonException)
+        {
+            // Crawl sidecars store PageSnapshot, whose jsonLdTypes field is an array.
+        }
+
+        var crawlPage = TryLoadPage(runDirectory, url);
+        if (crawlPage == null)
+            return null;
+
+        return new SnapshotPage
+        {
+            Url = crawlPage.Url,
+            Document = crawlPage.Document,
+            Study = crawlPage.Study,
+            Http = crawlPage.Http,
+            Navigation = crawlPage.Navigation,
+            RobotsDecision = crawlPage.RobotsDecision,
+            VisibilityRenders = crawlPage.VisibilityRenders
+        };
     }
 
     public static PageSnapshot Compact(PageSnapshot source)

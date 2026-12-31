@@ -6,26 +6,44 @@ namespace PageRank_Crawler.Analysis;
 
 internal static class SiteDiagnostics
 {
-    internal static void Apply(RunSnapshot snapshot, IReadOnlyList<PageSnapshot> sources, IReadOnlyDictionary<string, SnapshotPage> pages, UrlNormalizer normalizer)
+    internal static void Apply(RunSnapshot snapshot, IReadOnlyList<PageSnapshot> sources, IReadOnlyDictionary<string, SnapshotPage> pages, UrlNormalizer normalizer, Func<string, PageSnapshot> resolve, string? runDirectory = null)
     {
         var incoming = snapshot.Links.ToLookup(link => link.To, StringComparer.Ordinal);
         var outgoing = snapshot.Links.ToLookup(link => link.From, StringComparer.Ordinal);
-        var documents = sources.Where(p => p.Document != null).ToList();
-        var crumbs = documents.SelectMany(p => Effective(p.Document)?.BreadcrumbTargets.Select(t => normalizer.Normalize(t) ?? t)
-                .Distinct(StringComparer.Ordinal).Select(target => (p.Url, target)) ?? [])
-            .ToLookup(pair => pair.target, pair => pair.Url, StringComparer.Ordinal);
         var sourcePages = sources.ToDictionary(p => p.Url, StringComparer.Ordinal);
-        var descriptions = documents.GroupBy(p => NormalizeText(p.MetaDescription)).ToDictionary(g => g.Key, g => g.Count());
-        var titles = documents.GroupBy(p => NormalizeText(p.Title)).ToDictionary(g => g.Key, g => g.Count());
-        var canonicalGroups = snapshot.Pages.Where(p => p.Document != null).ToLookup(p => p.IndexableTarget, StringComparer.Ordinal);
+        var documented = new List<PageSnapshot>();
+        var crumbPairs = new List<(string Url, string Target)>();
+        var videoPages = 0;
+        var occurrenceRows = new List<(string Source, AnchorSample Anchor)>();
+        foreach (var source in sources)
+        {
+            var loaded = resolve(source.Url);
+            if (loaded.Document == null)
+                continue;
+
+            documented.Add(source);
+            var effective = Effective(loaded.Document);
+            if (effective == null)
+                continue;
+            foreach (var target in effective.BreadcrumbTargets.Select(t => normalizer.Normalize(t) ?? t).Distinct(StringComparer.Ordinal))
+                crumbPairs.Add((source.Url, target));
+            if (source.JsonLdTypes.Contains("VideoObject", StringComparer.OrdinalIgnoreCase) || effective.Embedded.Any(e => e.Name == "video"))
+                videoPages++;
+            foreach (var anchor in effective.Anchors)
+                occurrenceRows.Add((source.Url, anchor));
+        }
+
+        var crumbs = crumbPairs.ToLookup(pair => pair.Target, pair => pair.Url, StringComparer.Ordinal);
+        var descriptions = documented.GroupBy(p => NormalizeText(p.MetaDescription)).ToDictionary(g => g.Key, g => g.Count());
+        var titles = documented.GroupBy(p => NormalizeText(p.Title)).ToDictionary(g => g.Key, g => g.Count());
+        var documentedUrls = documented.Select(p => p.Url).ToHashSet(StringComparer.Ordinal);
+        var canonicalGroups = snapshot.Pages.Where(p => documentedUrls.Contains(p.Url)).ToLookup(p => p.IndexableTarget, StringComparer.Ordinal);
         var homeByAuthority = snapshot.Pages.Select(p => new Uri(p.Url).GetLeftPart(UriPartial.Authority)).Distinct()
             .ToDictionary(a => a, a => pages.GetValueOrDefault(a + "/")?.FinalUrl ?? a + "/");
-        var observedHomes = homeByAuthority.Values.Distinct().Where(url => sourcePages.GetValueOrDefault(url)?.Document != null).ToArray();
+        var observedHomes = homeByAuthority.Values.Distinct().Where(url => documentedUrls.Contains(url)).ToArray();
         var domainHomes = observedHomes.ToLookup(url => DomainNames.Registrable(new Uri(url).IdnHost));
-        var videoShare = documents.Count == 0 ? (double?)null : (double)documents.Count(p =>
-            p.JsonLdTypes.Contains("VideoObject", StringComparer.OrdinalIgnoreCase) ||
-            Effective(p.Document)?.Embedded.Any(e => e.Name == "video") == true) / documents.Count;
-        var templateStats = documents.GroupBy(p => normalizer.Template(p.Url))
+        var videoShare = documented.Count == 0 ? (double?)null : (double)videoPages / documented.Count;
+        var templateStats = documented.GroupBy(p => normalizer.Template(p.Url))
             .ToDictionary(g => g.Key, g => new DescriptionGroup(g.Select(p => NormalizeText(p.MetaDescription))));
         var duplicateInbound = canonicalGroups.ToDictionary(g => g.Key, g =>
         {
@@ -37,6 +55,9 @@ internal static class SiteDiagnostics
         foreach (var page in snapshot.Pages)
         {
             if (!Uri.TryCreate(page.Url, UriKind.Absolute, out var uri)) continue;
+            var loaded = resolve(page.Url);
+            page.Document = loaded.Document;
+            page.Http ??= loaded.Http;
             var homeUrl = homeByAuthority[uri.GetLeftPart(UriPartial.Authority)];
             var report = new PageDiagnostics
             {
@@ -55,7 +76,11 @@ internal static class SiteDiagnostics
             numbers["observedBreadcrumbSourcePages"] = crumbs[page.Url].Count();
             numbers["redirectSourcesToDestination"] = redirectsTo[page.FinalUrl].Count();
             numbers["homepageCandidate"] = page.Url == homeUrl ? 1 : 0;
-            if (page.Document == null) continue;
+            if (page.Document == null)
+            {
+                page.Document = null;
+                continue;
+            }
             var doc = Effective(page.Document)!;
             var edges = outgoing[page.Url].ToList();
             var anchors = doc.Anchors;
@@ -65,7 +90,7 @@ internal static class SiteDiagnostics
             numbers["linkedExternalOccurrences"] = edges.Where(e => e.External).Sum(e => e.Count);
             numbers["extraLinksToExternalDomains"] = edges.Where(e => e.External).GroupBy(e => DomainNames.Registrable(new Uri(e.To).IdnHost) ?? new Uri(e.To).IdnHost)
                 .Sum(g => Math.Max(0, g.Sum(e => e.Count) - 1));
-            if (sourcePages.GetValueOrDefault(homeUrl)?.Document != null) numbers["homeInternalOutdegree"] = outgoing[homeUrl].Count(e => !e.External);
+            if (documentedUrls.Contains(homeUrl)) numbers["homeInternalOutdegree"] = outgoing[homeUrl].Count(e => !e.External);
             if (report.RegistrableDomain is { } domainName && domainHomes[domainName].Any())
                 numbers["minDomainHomeOutdegree"] = domainHomes[domainName].Min(u => outgoing[u].Count(e => !e.External));
             numbers["documentAliasesIncludingSelf"] = doc.Alternates.Select(a => a.Value).Append(page.Url).Distinct().Count();
@@ -86,7 +111,7 @@ internal static class SiteDiagnostics
             var description = NormalizeText(page.MetaDescription);
             numbers["pagesWithSameTitle"] = titles[title];
             numbers["pagesWithSameDescription"] = descriptions[description];
-            if (pages.GetValueOrDefault(homeUrl) is { Document: not null } homepage)
+            if (documentedUrls.Contains(homeUrl) && pages.GetValueOrDefault(homeUrl) is { } homepage)
                 numbers["duplicateHomepageDescription"] = page.Url != homeUrl && description.Length > 0 && description == NormalizeText(homepage.MetaDescription) ? 1 : 0;
             var template = templateStats[normalizer.Template(page.Url)];
             if (description.Length > 0)
@@ -100,19 +125,27 @@ internal static class SiteDiagnostics
                 var target = normalizer.Normalize(alt.Value);
                 if (target == null) continue;
                 var state = "unobserved";
-                if (pages.TryGetValue(target, out var other) && Effective(other.Document) is { } otherDoc)
-                    state = otherDoc.Alternates.Any(a => normalizer.Normalize(a.Value) == page.Url) ? "reciprocal" : "return link not observed";
+                if (pages.TryGetValue(target, out _))
+                {
+                    var otherDoc = Effective(resolve(target).Document);
+                    if (otherDoc != null)
+                        state = otherDoc.Alternates.Any(a => normalizer.Normalize(a.Value) == page.Url) ? "reciprocal" : "return link not observed";
+                }
                 var region = alt.Name.Split('-').Skip(1).FirstOrDefault(p => p.Length == 2 || p.Length == 3 && p.All(char.IsDigit));
                 report.Alternates.Add(new(alt.Name, region, target, state));
             }
             foreach (var sample in anchors)
             {
                 var target = normalizer.Normalize(sample.Href);
-                if (target != null) AddFragment(report, sample.Href, sourcePages.GetValueOrDefault(target) is { Document: not null } other ? other.VisibleText : null);
+                if (target != null) AddFragment(report, sample.Href, documentedUrls.Contains(target) ? sourcePages.GetValueOrDefault(target)?.VisibleText : null);
             }
+
+            if (!string.IsNullOrWhiteSpace(runDirectory) && loaded.Document != null)
+                PageSpillStore.Write(runDirectory, loaded);
+
+            page.Document = null;
         }
-        var occurrenceIndex = documents.SelectMany(p => Effective(p.Document)!.Anchors.Select(a => (Source:p.Url, Anchor:a)))
-            .ToLookup(x => normalizer.Normalize(x.Anchor.Href) ?? "", StringComparer.Ordinal);
+        var occurrenceIndex = occurrenceRows.ToLookup(x => normalizer.Normalize(x.Anchor.Href) ?? "", StringComparer.Ordinal);
         foreach (var page in snapshot.Pages.Where(p => p.Diagnostics != null))
         {
             var anchors = occurrenceIndex[page.Url];

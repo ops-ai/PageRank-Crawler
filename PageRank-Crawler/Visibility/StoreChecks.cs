@@ -52,7 +52,8 @@ internal static class StoreChecks
         VisibilityReport report,
         VisibilityInputs plan,
         RunSnapshot run,
-        Dictionary<string, SnapshotPage> pages
+        Dictionary<string, SnapshotPage> pages,
+        string? runDirectory = null
     )
     {
         var at = plan.SearchAt ?? run.CrawledAt;
@@ -107,6 +108,16 @@ internal static class StoreChecks
             if (day.HasValue)
             {
                 var page = pages.GetValueOrDefault(s.Url);
+                var attached = false;
+                if (page != null && page.Document == null && !string.IsNullOrWhiteSpace(runDirectory))
+                {
+                    var evidence = Reporting.RunSnapshotStore.LoadPageEvidence(runDirectory, page.Url);
+                    if (evidence != null)
+                    {
+                        page.Document = evidence.Document;
+                        attached = true;
+                    }
+                }
                 var markup = page?.Document?.Rendered?.Study;
                 var owner = HoursOwner(s, p, markup);
                 var publisher = PageHours(markup, owner, day.Value);
@@ -139,6 +150,8 @@ internal static class StoreChecks
                         : Context,
                     $"{local:O} ({s.TimeZone}); roster {roster ?? "unknown"}; profile {profile ?? "unknown"}; rendered page {publisher ?? "unknown"}; roster open at time: {rosterOpen}; profile open at time: {profileOpen}; rendered page open at time: {publisherOpen}."
                 );
+                if (attached && page != null)
+                    page.Document = null;
             }
             else
                 Add(1, Missing, "Store time zone unavailable.");

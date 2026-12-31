@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 
@@ -45,6 +44,48 @@ public static class RunSnapshotStore
         return snapshot;
     }
 
+    public static SnapshotPage? LoadPageEvidence(string runDirectory, string url)
+        => PageSpillStore.TryLoadEvidence(runDirectory, url);
+
+    public static RunSnapshot WithoutEvidence(RunSnapshot snapshot) => CompactForDisk(snapshot);
+
+    public static void Hydrate(RunSnapshot snapshot, string runDirectory)
+    {
+        if (!Directory.Exists(PageSpillStore.PagesDirectory(runDirectory)))
+            return;
+
+        foreach (var page in snapshot.Pages)
+        {
+            if (page.Document != null)
+                continue;
+
+            var sidecar = PageSpillStore.TryLoadEvidence(runDirectory, page.Url);
+            if (sidecar == null)
+                continue;
+
+            page.Document = sidecar.Document;
+            if (page.Study.Count == 0 && sidecar.Study.Count > 0)
+                page.Study = sidecar.Study;
+        }
+    }
+
+    public static string EvidenceDirectory(string snapshotPath)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(snapshotPath)) ?? "";
+        if (Directory.Exists(PageSpillStore.PagesDirectory(directory)))
+            return directory;
+
+        if (!string.Equals(Path.GetFileName(snapshotPath), "latest.json", StringComparison.OrdinalIgnoreCase)
+            || !Directory.Exists(directory))
+            return directory;
+
+        var newest = Directory.GetDirectories(directory)
+            .Where(run => File.Exists(Path.Combine(run, "snapshot.json")))
+            .OrderBy(run => Path.GetFileName(run), StringComparer.Ordinal)
+            .LastOrDefault();
+        return newest ?? directory;
+    }
+
     public static string? Latest(string runsDirectory, string? host)
     {
         var snapshots = List(runsDirectory, host);
@@ -69,8 +110,6 @@ public static class RunSnapshotStore
             .ThenBy(path => path, StringComparer.Ordinal)
             .ToList();
 
-        // The run folder is yyyyMMdd-HHmmss. Sorting the whole path would put the host name first,
-        // so an old run under z.example would look newer than a run under a.example.
         static string RunStamp(string snapshotPath)
             => Path.GetFileName(Path.GetDirectoryName(snapshotPath)) ?? snapshotPath;
     }
@@ -79,82 +118,142 @@ public static class RunSnapshotStore
     {
         foreach (var page in snapshot.Pages)
         {
-            if (page.Document == null && page.Study.Count == 0)
-                continue;
-            PageSpillStore.Write(runDirectory, page);
-        }
-    }
-
-    private static JsonNode CompactForDisk(RunSnapshot snapshot)
-    {
-        var node = JsonSerializer.SerializeToNode(snapshot, JsonOptions)
-            ?? throw new InvalidDataException("Could not serialize the snapshot.");
-        if (node["pages"] is not JsonArray pages)
-            return node;
-
-        foreach (var page in pages)
-        {
-            if (page is not JsonObject obj)
-                continue;
-            if (obj["document"] != null || obj["study"] is JsonArray { Count: > 0 })
+            if (page.Document != null || page.Study.Count > 0)
             {
-                obj.Remove("document");
-                obj["study"] = new JsonArray();
+                PageSpillStore.Write(runDirectory, page);
+                continue;
             }
-        }
 
-        return node;
-    }
-
-    private static void Hydrate(RunSnapshot snapshot, string runDirectory)
-    {
-        if (!Directory.Exists(PageSpillStore.PagesDirectory(runDirectory)))
-            return;
-
-        foreach (var page in snapshot.Pages)
-        {
-            if (page.Document != null)
+            var existing = PageSpillStore.TryLoadEvidence(runDirectory, page.Url);
+            if (existing?.Document == null && existing?.Study.Count is not > 0)
                 continue;
 
-            var sidecar = PageSpillStore.TryLoadSnapshotPage(runDirectory, page.Url)
-                ?? LoadCrawlSidecar(runDirectory, page.Url);
-            if (sidecar == null)
-                continue;
-
-            page.Document = sidecar.Document;
-            if (page.Study.Count == 0 && sidecar.Study.Count > 0)
-                page.Study = sidecar.Study;
+            PageSpillStore.Write(runDirectory, MergeSidecar(page, existing));
         }
     }
 
-    private static SnapshotPage? LoadCrawlSidecar(string runDirectory, string url)
+    private static SnapshotPage MergeSidecar(SnapshotPage page, SnapshotPage evidence)
     {
-        var crawlPage = PageSpillStore.TryLoadPage(runDirectory, url);
-        if (crawlPage == null)
-            return null;
-
         return new SnapshotPage
         {
-            Url = crawlPage.Url,
-            Document = crawlPage.Document,
-            Study = crawlPage.Study
+            Url = page.Url,
+            FinalUrl = page.FinalUrl,
+            StatusCode = page.StatusCode,
+            Depth = page.Depth,
+            ClickDepth = page.ClickDepth,
+            InSitemap = page.InSitemap,
+            RobotsAllowed = page.RobotsAllowed,
+            Indexable = page.Indexable,
+            IndexableReason = page.IndexableReason,
+            IndexableTarget = page.IndexableTarget,
+            PageRank = page.PageRank,
+            IndexablePageRank = page.IndexablePageRank,
+            PageRankSource = page.PageRankSource,
+            IndexablePageRankSource = page.IndexablePageRankSource,
+            InboundLinks = page.InboundLinks,
+            OutboundLinks = page.OutboundLinks,
+            Title = page.Title,
+            RawTitle = page.RawTitle,
+            TitleDiffers = page.TitleDiffers,
+            MetaDescription = page.MetaDescription,
+            H1 = page.H1,
+            Canonical = page.Canonical,
+            RawCanonical = page.RawCanonical,
+            CanonicalDiffers = page.CanonicalDiffers,
+            MetaRobots = page.MetaRobots,
+            RawMetaRobots = page.RawMetaRobots,
+            MetaRobotsDiffers = page.MetaRobotsDiffers,
+            XRobotsTag = page.XRobotsTag,
+            WordCount = page.WordCount,
+            RawWordCount = page.RawWordCount,
+            LinkExtractionLimitReached = page.LinkExtractionLimitReached,
+            RenderedOnlyLinks = page.RenderedOnlyLinks,
+            RenderedOnlyLinkSample = page.RenderedOnlyLinkSample,
+            JsonLdTypes = page.JsonLdTypes,
+            Redirects = page.Redirects,
+            LayoutDuration = page.LayoutDuration,
+            ScriptDuration = page.ScriptDuration,
+            TaskDuration = page.TaskDuration,
+            JsHeapUsedSize = page.JsHeapUsedSize,
+            JsHeapTotalSize = page.JsHeapTotalSize,
+            Nodes = page.Nodes,
+            JsEventListeners = page.JsEventListeners,
+            Error = page.Error,
+            Clicks = page.Clicks,
+            Impressions = page.Impressions,
+            Ctr = page.Ctr,
+            AvgPosition = page.AvgPosition,
+            CoverageState = page.CoverageState,
+            IndexVerdict = page.IndexVerdict,
+            GoogleCanonical = page.GoogleCanonical,
+            InspectedAt = page.InspectedAt,
+            GoogleCrawledAs = page.GoogleCrawledAs,
+            GooglePageFetchState = page.GooglePageFetchState,
+            HasSearchPerformanceRow = page.HasSearchPerformanceRow,
+            LastObservedImpressionDate = page.LastObservedImpressionDate,
+            LastCrawlTime = page.LastCrawlTime,
+            SimHash = page.SimHash,
+            GscOnly = page.GscOnly,
+            Diagnostics = page.Diagnostics,
+            VisibilityRenders = page.VisibilityRenders.Count > 0 ? page.VisibilityRenders : evidence.VisibilityRenders,
+            Study = evidence.Study,
+            RobotsDecision = page.RobotsDecision ?? evidence.RobotsDecision,
+            Navigation = page.Navigation ?? evidence.Navigation,
+            Http = page.Http ?? evidence.Http,
+            Document = evidence.Document
         };
     }
 
-    private static string EvidenceDirectory(string snapshotPath)
+    private static RunSnapshot CompactForDisk(RunSnapshot snapshot)
     {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(snapshotPath)) ?? "";
-        if (Directory.Exists(PageSpillStore.PagesDirectory(directory)))
-            return directory;
+        return new RunSnapshot
+        {
+            GraphRunId = snapshot.GraphRunId,
+            GraphEnvironment = snapshot.GraphEnvironment,
+            GraphStatus = snapshot.GraphStatus,
+            GdsEditorialLouvainStatus = snapshot.GdsEditorialLouvainStatus,
+            GdsEditorialLouvain = snapshot.GdsEditorialLouvain,
+            Visibility = snapshot.Visibility,
+            OptionalImports = snapshot.OptionalImports,
+            PhaseTwoVersion = snapshot.PhaseTwoVersion,
+            PhaseTwoOptions = snapshot.PhaseTwoOptions,
+            Study = snapshot.Study,
+            EvidenceVersion = snapshot.EvidenceVersion,
+            Limits = snapshot.Limits,
+            SearchBreakdowns = snapshot.SearchBreakdowns,
+            ImageReferences = snapshot.ImageReferences,
+            QueryCoverage = snapshot.QueryCoverage,
+            TitleMatch = snapshot.TitleMatch,
+            Host = snapshot.Host,
+            StartUrl = snapshot.StartUrl,
+            CrawledAt = snapshot.CrawledAt,
+            GscImported = snapshot.GscImported,
+            Gsc = snapshot.Gsc,
+            Pages = snapshot.Pages.Select(CompactPage).ToList(),
+            Links = snapshot.Links,
+            Issues = snapshot.Issues,
+            Keywords = snapshot.Keywords,
+            DiscoveredAreas = snapshot.DiscoveredAreas,
+            GeographyOverrides = snapshot.GeographyOverrides,
+            GeographySource = snapshot.GeographySource,
+            DiscoveryRadiusMiles = snapshot.DiscoveryRadiusMiles,
+            LocationsPerArea = snapshot.LocationsPerArea,
+            KeywordHits = snapshot.KeywordHits,
+            Patterns = snapshot.Patterns,
+            Duplicates = snapshot.Duplicates,
+            Suggestions = snapshot.Suggestions,
+            Queries = snapshot.Queries,
+            PropertyQueries = snapshot.PropertyQueries,
+            PreviousPropertyQueries = snapshot.PreviousPropertyQueries,
+            PreviousQueries = snapshot.PreviousQueries
+        };
+    }
 
-        if (!string.Equals(Path.GetFileName(snapshotPath), "latest.json", StringComparison.OrdinalIgnoreCase)
-            || !Directory.Exists(directory))
-            return directory;
-
-        var newest = Directory.GetDirectories(directory)
-            .Where(run => File.Exists(Path.Combine(run, "snapshot.json")))
-            .OrderBy(run => Path.GetFileName(run), StringComparer.Ordinal)
-            .LastOrDefault();
-        return newest ?? directory;
+    private static SnapshotPage CompactPage(SnapshotPage page)
+    {
+        var compact = MergeSidecar(page, new SnapshotPage());
+        compact.Document = null;
+        compact.Study = [];
+        return compact;
     }
 }

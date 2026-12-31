@@ -15,7 +15,7 @@ internal static class ReportPublisher
     {
         using var hash = SHA256.Create();
         using var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
-        JsonSerializer.Serialize(stream, run);
+        JsonSerializer.Serialize(stream, RunSnapshotStore.WithoutEvidence(run));
         stream.FlushFinalBlock();
         return Convert.ToHexString(hash.Hash!);
     }
@@ -46,6 +46,7 @@ internal static class ReportPublisher
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                RunSnapshotStore.Hydrate(run, runDirectory);
                 Protect(report.Inventory, [current, archive]);
                 var inputs = Geography.Prepare(run, report, false, cancellationToken) with { Search = SearchInputs.Load(report, run) };
                 if (report.Mode == LocationMode.Neighborhoods)
@@ -148,7 +149,7 @@ internal static class ReportPublisher
 
     private static void CheckVersion(string input, string expected)
     {
-        if (Version(RunSnapshotStore.Load(input)) != expected)
+        if (Version(RunSnapshotStore.Load(input, hydrateEvidence: false)) != expected)
             throw new InvalidOperationException($"A different snapshot is current at {input}. Retry with that snapshot or choose a separate report path.");
     }
 

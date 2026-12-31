@@ -1,4 +1,5 @@
 using PageRank_Crawler.Configuration;
+using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
 
 namespace PageRank_Crawler.Analysis;
@@ -7,13 +8,15 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
 {
     public RunSnapshot Analyze(CrawlResult crawl, IReadOnlyCollection<string> keywords)
     {
-        var sources = Crawling.PageSpillStore.Reload(crawl);
+        var sources = crawl.Pages;
+        var evidence = new CrawlEvidence(crawl);
         var sourcePages = sources.ToDictionary(page => page.Url, StringComparer.Ordinal);
         var snapshotPages = new List<SnapshotPage>(sources.Count);
         foreach (var source in sources)
         {
+            var loaded = evidence.Resolve(source.Url);
             var (indexable, reason) = Indexability.Classify(source);
-            snapshotPages.Add(Map(source, indexable, reason, Indexability.Follow(source.Url, sourcePages, includeCanonical: true)));
+            snapshotPages.Add(Map(source, loaded, indexable, reason, Indexability.Follow(source.Url, sourcePages, includeCanonical: true)));
         }
 
         var pages = snapshotPages.ToDictionary(page => page.Url, StringComparer.Ordinal);
@@ -45,14 +48,22 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
             KeywordHits = KeywordAnalyzer.Analyze(sources, links, keywords)
         };
 
-        var normalizer = new Crawling.UrlNormalizer(new Uri(crawl.StartUrl), config.IgnoredQueryParameters, config.HostAliases);
-        SiteDiagnostics.Apply(snapshot, sources, pages, normalizer);
-        CrossPageEvidence.Apply(snapshot, normalizer);
-        ContentMeasures.Apply(sources, pages);
-        Evidence.PhaseTwoAnalysis.Apply(snapshot, normalizer, config.OwnerLocationFile);
+        var normalizer = new UrlNormalizer(new Uri(crawl.StartUrl), config.IgnoredQueryParameters, config.HostAliases);
+        SiteDiagnostics.Apply(snapshot, sources, pages, normalizer, evidence.Resolve, crawl.RunDirectory);
+        CrossPageEvidence.Apply(snapshot, normalizer, evidence.Resolve);
+        ContentMeasures.Apply(sources, pages, evidence.Resolve);
+        Evidence.PhaseTwoAnalysis.Apply(snapshot, normalizer, config.OwnerLocationFile, evidence.Resolve, crawl.RunDirectory);
         snapshot.Issues = IssueDetector.Detect(snapshot, keywords, config);
         snapshot.Suggestions = LinkSuggester.Suggest(snapshot);
         IssuePrioritizer.Apply(snapshot);
+
+        PersistEvidence(snapshot, crawl, evidence);
+        foreach (var page in snapshot.Pages)
+        {
+            page.Document = null;
+            page.Study = [];
+        }
+
         return snapshot;
     }
 
@@ -73,16 +84,14 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         IssueDetector.RefreshRankIssues(snapshot, keywords);
     }
 
-    private static SnapshotPage Map(PageSnapshot source, bool indexable, string reason, string target)
+    private static SnapshotPage Map(PageSnapshot source, PageSnapshot loaded, bool indexable, string reason, string target)
     {
         return new SnapshotPage
         {
-            VisibilityRenders=source.VisibilityRenders.ToList(),
-            Study = source.Study.ToList(),
-            RobotsDecision = source.RobotsDecision,
-            Navigation = source.Navigation,
-            Http = source.Http,
-            Document = source.Document,
+            VisibilityRenders = loaded.VisibilityRenders.ToList(),
+            RobotsDecision = loaded.RobotsDecision,
+            Navigation = loaded.Navigation,
+            Http = loaded.Http,
             Url = source.Url,
             FinalUrl = source.FinalUrl.Length == 0 ? source.Url : source.FinalUrl,
             StatusCode = source.StatusCode,
@@ -123,6 +132,43 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         };
     }
 
+    private static void PersistEvidence(RunSnapshot snapshot, CrawlResult crawl, CrawlEvidence evidence)
+    {
+        if (string.IsNullOrWhiteSpace(crawl.RunDirectory))
+            return;
+
+        foreach (var page in snapshot.Pages)
+        {
+            var loaded = evidence.Resolve(page.Url);
+            if (loaded.Document == null && page.Study.Count == 0 && loaded.Study.Count == 0)
+                continue;
+
+            PageSpillStore.Write(crawl.RunDirectory, new SnapshotPage
+            {
+                Url = page.Url,
+                FinalUrl = page.FinalUrl,
+                StatusCode = page.StatusCode,
+                Depth = page.Depth,
+                InSitemap = page.InSitemap,
+                RobotsAllowed = page.RobotsAllowed,
+                Indexable = page.Indexable,
+                IndexableReason = page.IndexableReason,
+                IndexableTarget = page.IndexableTarget,
+                Title = page.Title,
+                RawTitle = page.RawTitle,
+                MetaDescription = page.MetaDescription,
+                Canonical = page.Canonical,
+                Diagnostics = page.Diagnostics,
+                Document = loaded.Document,
+                Study = page.Study.Count > 0 ? [.. page.Study] : [.. loaded.Study],
+                Http = page.Http ?? loaded.Http,
+                Navigation = page.Navigation ?? loaded.Navigation,
+                RobotsDecision = page.RobotsDecision ?? loaded.RobotsDecision,
+                VisibilityRenders = page.VisibilityRenders.Count > 0 ? [.. page.VisibilityRenders] : [.. loaded.VisibilityRenders]
+            });
+        }
+    }
+
     private static void CountLinks(IReadOnlyList<SnapshotPage> pages, IReadOnlyList<SnapshotLink> links)
     {
         var byUrl = pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
@@ -145,7 +191,6 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
         if (!byUrl.ContainsKey(startUrl))
             return;
 
-        // The start address may only be a redirect. Depth zero is the page it lands on, which holds the links.
         var root = Resolve(startUrl, byUrl);
         if (!byUrl.ContainsKey(root))
             root = startUrl;

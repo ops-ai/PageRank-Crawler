@@ -10,9 +10,9 @@ internal static partial class ContentMeasures
     [GeneratedRegex(@"[^.!?。！？]+(?:[.!?。！？]+|$)")]
     private static partial Regex SentencePattern();
 
-    internal static void Apply(IReadOnlyList<PageSnapshot> sources, IReadOnlyDictionary<string, SnapshotPage> pages)
+    internal static void Apply(IReadOnlyList<PageSnapshot> sources, IReadOnlyDictionary<string, SnapshotPage> pages, Func<string, PageSnapshot> resolve)
     {
-        var documents = sources.Where(p => p.Document != null).ToList();
+        var documents = sources.Where(p => resolve(p.Url).Document != null).ToList();
         var documentFrequency = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var page in documents)
         {
@@ -33,7 +33,7 @@ internal static partial class ContentMeasures
             counts["bodyTokens"] = words.Count;
             counts["visibleTextUtf16Length"] = text.Length;
             counts["bodyPunctuationRunes"] = text.EnumerateRunes().Count(Rune.IsPunctuation);
-            if (source.Document?.Raw != null) counts["rawTitleTokens"] = TextTokens.Tokenize(source.RawTitle).Count;
+            if (resolve(source.Url).Document?.Raw != null) counts["rawTitleTokens"] = TextTokens.Tokenize(source.RawTitle).Count;
             counts["titleTokens"] = title.Count;
             counts["titleTokensExcludingStopWords"] = title.Count(w => !KeywordWords.IsStopWord(w));
             counts["duplicateTitleTokens"] = title.Count - title.Distinct(StringComparer.Ordinal).Count();
