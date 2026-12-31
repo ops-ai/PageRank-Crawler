@@ -377,5 +377,63 @@ public sealed class BenchmarkTests : IDisposable
         Assert.All(legacy.Comparisons, c => Assert.False(c.Sufficient));
     }
 
+    [Fact]
+    public void Compact_snapshot_load_keeps_sidecar_passages_for_link_candidates()
+    {
+        const string root = "https://preview.example.org/";
+        const string sdk = root + "SDKs";
+        const string guide = root + "feature-flags";
+        var runDirectory = Path.Combine(directory.FullName, "compact-run");
+        Directory.CreateDirectory(runDirectory);
+        var source = new SnapshotPage
+        {
+            Url = sdk,
+            Title = "Native SDKs",
+            StatusCode = 200,
+            Indexable = true,
+            Document = new() { Rendered = new() { Regions = [new("main", "Use feature flags in your application")] } }
+        };
+        PageRank_Crawler.Crawling.PageSpillStore.Write(runDirectory, source);
+        source.Document = null;
+        var snapshot = new RunSnapshot
+        {
+            StartUrl = root,
+            Host = "preview.example.org",
+            CrawledAt = Epoch,
+            Pages =
+            [
+                new() { Url = root, Title = "Toggly", StatusCode = 200, Indexable = true, LinkExtractionLimitReached = false, OutboundLinks = 2 },
+                source,
+                new() { Url = guide, Title = "Feature Flags - Toggly", StatusCode = 200, Indexable = true, LinkExtractionLimitReached = false }
+            ],
+            Links =
+            [
+                new() { From = root, To = sdk, Region = "main", Weight = 1 },
+                new() { From = root, To = guide, Region = "main", Weight = 1 }
+            ],
+            KeywordHits =
+            [
+                new() { Keyword = "feature flags", Url = sdk, BodyCount = 8 },
+                new() { Keyword = "feature flags", Url = guide, TitleHits = 1 }
+            ]
+        };
+        source.LinkExtractionLimitReached = false;
+        source.OutboundLinks = 0;
+        snapshot.Pages[2].OutboundLinks = 0;
+        var path = Path.Combine(runDirectory, "snapshot.json");
+        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(snapshot, Options));
+
+        var loaded = BenchmarkSnapshot.Load(path);
+        Assert.Equal(runDirectory, loaded.Run.EvidenceDirectory);
+        Assert.Null(loaded.Run.Pages.Single(page => page.Url == sdk).Document);
+        var candidate = Assert.Single(AuthoritySimulation.Build(loaded.Run, new SearchInputs
+        {
+            Targets = new() { ["feature flags"] = guide },
+            Brands = ["Toggly"]
+        }).Candidates.Adds, add => add.Edit.From == sdk);
+        Assert.Equal(guide, candidate.Edit.To);
+        Assert.Contains("main", candidate.Evidence, StringComparison.OrdinalIgnoreCase);
+    }
+
     public void Dispose() => directory.Delete(true);
 }

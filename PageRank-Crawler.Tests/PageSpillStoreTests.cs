@@ -82,6 +82,8 @@ public class PageSpillStoreTests : IDisposable
         Assert.NotNull(snapshot.Pages[0].Diagnostics);
         var sidecar = PageSpillStore.TryLoadEvidence(_directory, full.Url);
         Assert.Equal("raw-html", sidecar?.Document?.Raw?.Language);
+        var request = Assert.Single(sidecar!.Document!.Raw!.Study, row => row.Kind == "request");
+        Assert.Equal("true", request.Values.GetValueOrDefault("criticalCandidate"));
     }
 
     [Fact]
@@ -219,7 +221,14 @@ public class PageSpillStoreTests : IDisposable
             Title = "Shop",
             VisibleText = "Hello world",
             Links = [new SnapshotLink { From = "https://example.com/shop", To = "https://example.com/" }],
-            Document = new DocumentCapture { Raw = new DocumentEvidence { Language = "raw-html" } },
+            Document = new DocumentCapture
+            {
+                Raw = new DocumentEvidence
+                {
+                    Language = "raw-html",
+                    Study = [new() { Kind = "request", Subject = "https://example.com/app.css", Source = "chrome", Values = { ["kind"] = "Stylesheet" } }]
+                }
+            },
             Study = [new() { Kind = "study-row" }],
             Http = new HttpObservation { Url = "https://example.com/shop" },
             VisibilityRenders = [new() { RequestUrl = "https://example.com/shop" }],

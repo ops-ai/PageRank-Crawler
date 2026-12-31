@@ -3,6 +3,7 @@ using System.Text.Json;
 using PageRank_Crawler.Analysis;
 using PageRank_Crawler.Crawling;
 using PageRank_Crawler.Models;
+using PageRank_Crawler.Reporting;
 
 namespace PageRank_Crawler.Benchmark;
 
@@ -71,7 +72,8 @@ internal sealed record BenchmarkSnapshot(SnapshotId Id, string Domain, RunSnapsh
             StartUrl = source.StartUrl, Host = source.Host, CrawledAt = date, Pages = pages,
             Links = source.Links.Where(l => urls.Contains(l.From) && urls.Contains(l.To)).ToList(),
             KeywordHits = source.KeywordHits?.Where(h => urls.Contains(h.Url)).ToList() ?? [],
-            Duplicates = source.Duplicates?.Where(d => urls.Contains(d.Url) && urls.Contains(d.OtherUrl)).ToList() ?? []
+            Duplicates = source.Duplicates?.Where(d => urls.Contains(d.Url) && urls.Contains(d.OtherUrl)).ToList() ?? [],
+            EvidenceDirectory = RunSnapshotStore.EvidenceDirectory(path)
         };
         var id = new SnapshotId(run.StartUrl, date, Convert.ToHexString(sha.Hash!),
             pages.Count, run.Links.Count, incomplete.Count, source.Limits);

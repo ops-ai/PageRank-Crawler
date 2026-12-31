@@ -317,7 +317,18 @@ internal static class PhaseTwoAnalysis
             }
             AddAlternates(page, pages, normalizer, resolve);
             if (resolve != null)
+            {
+                if (!string.IsNullOrWhiteSpace(runDirectory) && (page.Document != null || page.Study.Count > 0))
+                {
+                    var stored = resolve(page.Url);
+                    stored.Document = page.Document;
+                    stored.Study = [.. page.Study];
+                    stored.Http ??= page.Http;
+                    stored.Navigation ??= page.Navigation;
+                    PageSpillStore.Write(runDirectory, stored);
+                }
                 page.Document = null;
+            }
         }
         foreach (
             var g in owners
