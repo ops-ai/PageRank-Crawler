@@ -86,4 +86,12 @@ public class PageExtractorTests
         Assert.True(PageExtractor.HasDirective("none", "noindex"));
         Assert.True(PageExtractor.HasDirective("NoFollow", "nofollow"));
     }
+
+    [Fact]
+    public void Collapses_runs_of_spaces_and_line_breaks_in_visible_text()
+    {
+        const string html = "<html><body><p>Book\n\n  shop\topen</p></body></html>";
+        var page = PageExtractor.FromHtml(html, new Uri("https://example.com/"));
+        Assert.Equal("Book shop open", page.VisibleText);
+    }
 }

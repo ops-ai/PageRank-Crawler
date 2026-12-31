@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using PageRank_Crawler.Configuration;
 using PuppeteerSharp;
@@ -12,6 +13,7 @@ internal sealed class BrowserHost : IAsyncDisposable
     private readonly Uri? _accessOrigin;
     private readonly bool _ownsBrowser;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(15);
     private IBrowser? _browser;
     private int _inFlight;
     private int _rendersSinceLaunch;
@@ -193,14 +195,41 @@ internal sealed class BrowserHost : IAsyncDisposable
 
         try
         {
-            await browser.CloseAsync().ConfigureAwait(false);
+            var close = browser.CloseAsync();
+            var finished = await Task.WhenAny(close, Task.Delay(CloseTimeout)).ConfigureAwait(false);
+            if (finished != close)
+            {
+                _logger.LogWarning(
+                    "Chrome close timed out after {TimeoutSeconds}s; killing the process",
+                    CloseTimeout.TotalSeconds);
+                KillBrowserProcess(browser);
+            }
+            else
+            {
+                await close.ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Could not close Chrome cleanly");
+            KillBrowserProcess(browser);
         }
 
         browser.Dispose();
+    }
+
+    private void KillBrowserProcess(IBrowser browser)
+    {
+        try
+        {
+            var process = browser.Process;
+            if (process is { HasExited: false })
+                process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not kill the Chrome process");
+        }
     }
 
     private static Task<IBrowser> LaunchAsync(CrawlConfig config, string? userDataDir)

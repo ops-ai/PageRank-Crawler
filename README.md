@@ -55,6 +55,7 @@ Outputs:
 
 - `{host}.xlsx` in the working directory. Open **Fix First** for ranked repairs and **Needs Review** for decisions that need confirmation.
 - `runs/{host}/{timestamp}/snapshot.json` and a copy of the workbook. Screenshots of rendered pages go in `screens/` when `TakeScreenshots` is true.
+- Large crawls also write full page evidence under `runs/{host}/{timestamp}/pages/`. `snapshot.json` stays the input for `gsc`, `report`, and `diff`; those commands reload `Document` and `Study` from the sidecar files when needed. Older snapshots without a `pages/` directory still load.
 
 Override settings with `appsettings.local.json` (gitignored) or environment variables such as `PAGERANK_Crawl__MaxPages` and `PAGERANK_Neo4j__Password`.
 
@@ -67,7 +68,7 @@ docker compose --profile crawl build crawler
 docker compose --profile crawl run --rm crawler crawl https://example.com --keywords /data/keywords.txt --profile full
 ```
 
-The image includes Chrome for Testing and writes output under the mounted `docker-out/` directory, including `docker-out/runs/`. The container starts as root only long enough to make that mount writable, then drops to UID 10001 before Chrome and the crawler run. Compose caps the crawler at 8 CPUs and 6 GB of memory. Put a keyword file at `docker-out/keywords.txt`, or pass another `--keywords` path that exists in the container. Override limits with `PAGERANK_Crawl__MaxPages` and the other `PAGERANK_Crawl__*` variables.
+The image includes Chrome for Testing and writes output under the mounted `docker-out/` directory, including `docker-out/runs/`. Large crawls write page sidecars in `runs/{host}/{timestamp}/pages/` so the process does not keep every document payload in RAM. The container starts as root only long enough to make that mount writable, then drops to UID 10001 before Chrome and the crawler run. Compose caps the crawler at 8 CPUs and 6 GB of memory. Put a keyword file at `docker-out/keywords.txt`, or pass another `--keywords` path that exists in the container. Override limits with `PAGERANK_Crawl__MaxPages` and the other `PAGERANK_Crawl__*` variables.
 
 ### Optional Cloudflare Access
 

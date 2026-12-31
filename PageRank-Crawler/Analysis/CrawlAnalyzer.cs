@@ -7,16 +7,17 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
 {
     public RunSnapshot Analyze(CrawlResult crawl, IReadOnlyCollection<string> keywords)
     {
-        var sourcePages = crawl.Pages.ToDictionary(page => page.Url, StringComparer.Ordinal);
-        var snapshotPages = new List<SnapshotPage>(crawl.Pages.Count);
-        foreach (var source in crawl.Pages)
+        var sources = Crawling.PageSpillStore.Reload(crawl);
+        var sourcePages = sources.ToDictionary(page => page.Url, StringComparer.Ordinal);
+        var snapshotPages = new List<SnapshotPage>(sources.Count);
+        foreach (var source in sources)
         {
             var (indexable, reason) = Indexability.Classify(source);
             snapshotPages.Add(Map(source, indexable, reason, Indexability.Follow(source.Url, sourcePages, includeCanonical: true)));
         }
 
         var pages = snapshotPages.ToDictionary(page => page.Url, StringComparer.Ordinal);
-        var links = crawl.Pages.SelectMany(page => page.Links).ToList();
+        var links = sources.SelectMany(page => page.Links).ToList();
         CountLinks(snapshotPages, links);
         AssignClickDepth(snapshotPages, links, crawl.StartUrl);
         AssignPageRank(snapshotPages, links);
@@ -39,15 +40,15 @@ public sealed class CrawlAnalyzer(CrawlConfig config)
             Pages = snapshotPages,
             Links = links,
             Patterns = crawl.Patterns.ToList(),
-            Duplicates = FindDuplicates(crawl.Pages, pages),
+            Duplicates = FindDuplicates(sources, pages),
             Keywords = keywords.Select(k => k.Trim()).Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-            KeywordHits = KeywordAnalyzer.Analyze(crawl.Pages, links, keywords)
+            KeywordHits = KeywordAnalyzer.Analyze(sources, links, keywords)
         };
 
         var normalizer = new Crawling.UrlNormalizer(new Uri(crawl.StartUrl), config.IgnoredQueryParameters, config.HostAliases);
-        SiteDiagnostics.Apply(snapshot, crawl.Pages, pages, normalizer);
+        SiteDiagnostics.Apply(snapshot, sources, pages, normalizer);
         CrossPageEvidence.Apply(snapshot, normalizer);
-        ContentMeasures.Apply(crawl.Pages, pages);
+        ContentMeasures.Apply(sources, pages);
         Evidence.PhaseTwoAnalysis.Apply(snapshot, normalizer, config.OwnerLocationFile);
         snapshot.Issues = IssueDetector.Detect(snapshot, keywords, config);
         snapshot.Suggestions = LinkSuggester.Suggest(snapshot);
